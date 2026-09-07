@@ -33,7 +33,7 @@ class Settings:
         ).split(",")
     )
 
-    groq_model: str = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+    groq_model: str = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
     mistral_model: str = os.getenv("MISTRAL_MODEL", "mistral-large-latest")
     anthropic_model: str = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-4-6")
     gemini_model: str = os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite")

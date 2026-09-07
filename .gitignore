@@ -5,3 +5,11 @@ __pycache__/
 .pytest_cache/
 brain/credentials.json
 brain/token.json
+
+# Android Client
+android_client/*.iml
+android_client/.gradle/
+android_client/local.properties
+android_client/.idea/
+android_client/build/
+android_client/app/build/

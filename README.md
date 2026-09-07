@@ -94,11 +94,15 @@ windows_client/
   requirements.txt
 ```
 
-## Android (next phase)
+## Android (`android_client/`)
 
-Kotlin app with an `AccessibilityService` + a mic button. It POSTs audio (or
-text, if using on-device STT) to the same `brain` `/intent` endpoint over
-your LAN or a small cloud deployment, then executes the returned action
-locally via `Intent`s (open app, share sheet for SMS/Gmail) and the
-Accessibility Service (filling compose fields). Not scaffolded yet —
-happy to do this once the Windows side is working end to end.
+Kotlin app, currently focused on call handling (v1): detects incoming
+calls, announces the caller via on-device TTS, listens for a voice
+answer/decline, and allows or blocks the call - all before it audibly
+rings. Runs standalone (no brain dependency for this feature, since
+call handling is time-sensitive and privacy-sensitive). See
+android_client/README.md for setup.
+
+Future phases will connect this app to the same brain/ HTTP API used
+by windows_client/, for feature parity (open apps, WhatsApp drafts,
+Gmail) plus a ported wake-word listener.
