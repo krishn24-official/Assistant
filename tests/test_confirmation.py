@@ -52,7 +52,7 @@ def _sent(post_mock):
 def test_no_clears_pending_email(listener):
     _pending_send(listener)
     say(listener, "no")
-    assert listener._pending_confirmation is None
+    assert listener._email_draft is None
 
 
 def test_declined_email_is_never_sent_by_a_later_yes(listener):
@@ -71,7 +71,7 @@ def test_yes_sends_exactly_once(listener):
     with mock.patch.object(executor.requests, "post") as post:
         say(listener, "yes send it")
     assert len(_sent(post)) == 1
-    assert listener._pending_confirmation is None
+    assert listener._email_draft is None
 
 
 @pytest.mark.parametrize("utterance", ["yesterday", "my eyes hurt"])
@@ -89,7 +89,7 @@ def test_mixed_answer_reasks_and_keeps_pending(listener):
     with mock.patch.object(executor.requests, "post") as post:
         say(listener, "yes wait no stop")
     assert not _sent(post)
-    assert listener._pending_confirmation is not None
+    assert listener._email_draft is not None
     assert listener.spoken[-1] == "Sorry, was that a yes or a no?"
 
 
@@ -138,7 +138,7 @@ def test_late_yes_is_told_it_timed_out_and_sends_nothing(listener):
     assert not _sent(post)
     brain.assert_not_called()                 # not forwarded to the LLM as a command
     assert "timed out" in listener.spoken[-1]
-    assert listener._pending_confirmation is None
+    assert listener._email_draft is None
 
 
 @pytest.mark.parametrize("utterance", ["yesterday", "hmm okay then"])
@@ -151,7 +151,7 @@ def test_short_non_answer_reasks_instead_of_rewriting_email(listener, utterance)
     if len(utterance.split()) <= 2:
         assert not revise_calls
         assert listener.spoken[-1] == "Should I send it? Say yes or no, or tell me what to change."
-        assert listener._pending_confirmation["body"] == "I quit"
+        assert listener._email_draft["body"] == "I quit"
     assert not _sent(post)
 
 
@@ -162,7 +162,7 @@ def test_real_edit_instruction_still_revises(listener):
                                                "body": "I quit, effective Friday."}
         say(listener, "add effective friday to the body")
     assert any("/revise-email" in c.args[0] for c in post.call_args_list)
-    assert listener._pending_confirmation["body"] == "I quit, effective Friday."
+    assert listener._email_draft["body"] == "I quit, effective Friday."
     assert not _sent(post)
 
 

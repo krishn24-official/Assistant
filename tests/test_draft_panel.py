@@ -93,29 +93,60 @@ def test_cancel_button_sends_nothing(listener, panel):
         _click(listener, panel.last["on_cancel"])
         say(listener, "yes")
     assert not _sent(post)
-    assert listener._pending_confirmation is None
+    assert listener._email_draft is None
     assert panel.closed[0][0].startswith("Cancelled")
 
 
-def test_typing_restarts_the_clock(listener, panel):
+def test_draft_on_screen_never_times_out(listener, panel):
+    """Found in live testing: the card closed after 30 s while the user was still reading."""
     clock = [1000.0]
     with mock.patch.object(listener.time, "time", lambda: clock[0]):
         _draft(listener)
-        remaining = panel.last["remaining"]
-        clock[0] += 25
-        assert remaining() == pytest.approx(listener.SEND_EMAIL_TIMEOUT - 25)
-        panel.last["on_edit"](None, None)        # focus/typing
-        assert remaining() == pytest.approx(listener.SEND_EMAIL_TIMEOUT)
+        assert panel.last["remaining"]() is None              # no countdown shown
+        clock[0] += 600                                       # ten minutes later
+        with mock.patch.object(executor.requests, "post") as post:
+            say(listener, "send it")
+    assert len(_sent(post)) == 1
+    assert not [c for c in panel.closed if c[0].startswith("Timed out")]
 
 
-def test_panel_timeout_drops_draft_and_closes(listener, panel):
+def test_normal_command_while_draft_open_runs_and_keeps_draft(listener, panel):
     _draft(listener)
-    panel.last["on_timeout"]()
-    assert listener._pending_confirmation is None
-    assert panel.closed[-1][0].startswith("Timed out")
+    with mock.patch.object(executor.requests, "post") as post, \
+         mock.patch.object(listener.requests, "post") as brain, \
+         mock.patch.object(executor.subprocess, "Popen") as popen:
+        brain.return_value.json.return_value = {"action": "open_app", "params": {"app_name": "chrome"}}
+        say(listener, "open chrome please")
+    popen.assert_called_once_with("start chrome", shell=True)       # command ran
+    assert not any("/revise-email" in c.args[0] for c in post.call_args_list)  # email not touched
+    assert listener._email_draft["body"] == "Report is ready."
+    assert not panel.closed
+
+
+def test_app_question_while_draft_open_does_not_replace_draft(listener, panel):
+    _draft(listener)
+    listener._handle_result({"needs_confirmation": True, "kind": "app_suggestion", "suggested": "code",
+                             "original_action": "open_app", "original_params": {"app_name": "code"}})
+    with mock.patch.object(executor.subprocess, "Popen"):
+        say(listener, "yes")                                  # answers the app question
+    assert listener._email_draft is not None                  # draft still waiting
     with mock.patch.object(executor.requests, "post") as post:
-        say(listener, "yes")
-    assert not _sent(post)
+        say(listener, "send it")
+    assert len(_sent(post)) == 1
+
+
+@pytest.mark.parametrize("utterance", ["change the subject to monday meeting",
+                                       "there is a spelling mistake in the body",
+                                       "make it more formal",
+                                       "johndoe42 at gmail dot com"])
+def test_edit_phrases_are_recognised(listener, utterance):
+    assert listener._looks_like_email_edit(utterance)
+
+
+@pytest.mark.parametrize("utterance", ["open chrome", "play arijit singh songs on youtube",
+                                       "what is the weather today", "search for AI news"])
+def test_commands_are_not_mistaken_for_edits(listener, utterance):
+    assert not listener._looks_like_email_edit(utterance)
 
 
 def test_bad_address_typed_in_panel_is_not_sent(listener, panel):
@@ -124,7 +155,7 @@ def test_bad_address_typed_in_panel_is_not_sent(listener, panel):
     with mock.patch.object(executor.requests, "post") as post:
         say(listener, "yes")
     assert not _sent(post)
-    assert listener._pending_confirmation is not None           # kept so it can be fixed
+    assert listener._email_draft is not None           # kept so it can be fixed
     assert "doesn't look right" in listener.spoken[-1]
 
 
@@ -143,7 +174,7 @@ def test_failed_voice_edit_keeps_the_draft(listener, panel):
     _draft(listener)
     with mock.patch.object(executor.requests, "post", side_effect=executor.requests.ConnectionError("down")):
         say(listener, "change the subject to monday meeting")
-    assert listener._pending_confirmation["subject"] == "Project update"
+    assert listener._email_draft["subject"] == "Project update"
     assert "The draft is unchanged." in listener.spoken[-1]
 
 

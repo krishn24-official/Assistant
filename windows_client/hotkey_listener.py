@@ -27,6 +27,7 @@ import openwakeword
 from openwakeword.model import Model
 
 import itertools
+import re
 
 import executor
 from executor import execute, RESOLVE_CLARIFICATION, BRAIN_HEADERS, looks_like_valid_email
@@ -65,7 +66,9 @@ _busy_lock = threading.Lock()
 _buffer_lock = threading.Lock()
 _is_recording = False
 _last_print_time = 0
-_pending_confirmation = None
+_pending_confirmation = None      # short yes/no questions (app suggestion, mail walkthrough)
+_email_draft = None               # the email waiting for Send / Cancel (its own slot, so other
+                                  # questions or commands never replace an open draft)
 _pending_clarification = None
 _last_wake_word_time = 0
 # Replies to "send this email?" shorter than this (and not yes/no) are re-asked, not treated as edits.
@@ -251,36 +254,32 @@ def _close_panel(status: str, ok: bool = True, delay_ms: int = 2000) -> None:
         panel.close(status, ok=ok, delay_ms=delay_ms)
 
 
-def _email_remaining(draft_id):
-    p = _pending_confirmation
-    if not p or p.get("draft_id") != draft_id:
-        return None
-    if p.get("speaking"):
-        return SEND_EMAIL_TIMEOUT          # clock starts once the prompt has been heard
-    return SEND_EMAIL_TIMEOUT - (time.time() - p["timestamp"])
-
-
 def _panel_edit(draft_id, field, value):
-    """Typing in the panel: write the field into the draft and restart the clock."""
+    """Typing in the panel: write the field into the draft."""
     with _pending_lock:
-        p = _pending_confirmation
+        p = _email_draft
         if p and p.get("draft_id") == draft_id:
             if field in ("to", "subject", "body"):
                 p[field] = value
             p["timestamp"] = time.time()
 
 
-def _panel_timeout(draft_id):
-    global _pending_confirmation
-    if _busy_lock.locked():
-        return                              # a command is being handled; it checks expiry itself
-    with _pending_lock:
-        p = _pending_confirmation
-        if not p or p.get("draft_id") != draft_id:
-            return
-        _pending_confirmation = None
-    print("[panel] draft timed out, nothing sent")
-    _close_panel("Timed out - nothing was sent.", ok=False, delay_ms=3000)
+# Words that mark an utterance as an edit to the open email draft. Anything else said
+# while the draft is on screen is handled as a normal command (the draft stays open).
+_EDIT_WORDS = {
+    "subject", "body", "recipient", "address", "change", "replace", "add", "remove", "delete",
+    "make", "write", "rewrite", "rephrase", "reword", "say", "saying", "instead", "spelling",
+    "spell", "spelled", "mistake", "typo", "formal", "informal", "casual", "shorter", "longer",
+    "polite", "fix", "tone", "signature", "sign", "mention", "include", "line", "sentence",
+    "word", "greeting", "title", "cc",
+}
+
+
+def _looks_like_email_edit(text: str) -> bool:
+    if looks_like_valid_email(executor.spoken_email(text)):
+        return True
+    words = set(re.findall(r"[a-z']+", text.lower()))
+    return bool(words & _EDIT_WORDS)
 
 
 def _panel_decision(draft_id, send: bool):
@@ -305,8 +304,9 @@ def _show_email_panel(result) -> bool:
         on_edit=lambda field, value: _panel_edit(did, field, value),
         on_send=lambda: spawn(True),
         on_cancel=lambda: spawn(False),
-        remaining=lambda: _email_remaining(did),
-        on_timeout=lambda: _panel_timeout(did),
+        # No countdown: a draft on screen stays until Send / Cancel.
+        remaining=lambda: None,
+        on_timeout=lambda: None,
         total_seconds=SEND_EMAIL_TIMEOUT,
     )
 
@@ -325,16 +325,16 @@ def _email_prompt(result) -> str:
 def _finish_email_draft(send: bool, draft_id=None) -> bool:
     """The single place a pending email is sent or dropped, for voice and buttons.
     Returns False if there was no matching draft (already handled or timed out)."""
-    global _pending_confirmation
+    global _email_draft
     with _pending_lock:
-        p = _pending_confirmation
-        if not p or p.get("kind") != "send_email" or (draft_id is not None and p.get("draft_id") != draft_id):
+        p = _email_draft
+        if not p or (draft_id is not None and p.get("draft_id") != draft_id):
             return False
         bad_address = send and not looks_like_valid_email(p["to"])
         if bad_address:
             p["timestamp"] = time.time()    # keep the draft so it can be fixed
         else:
-            _pending_confirmation = None
+            _email_draft = None
 
     if bad_address:
         _say("The address in the draft doesn't look right. Fix it on screen, or tell me the correct address.")
@@ -368,6 +368,96 @@ def _address_retry_as_draft(result):
     return draft
 
 
+def _set_email_draft(result):
+    """Make `result` the open email draft: show it on the panel (or read it out) and ask."""
+    global _email_draft
+    result["timestamp"] = time.time()
+    result["draft_id"] = next(_draft_ids)
+    with _pending_lock:
+        _email_draft = result
+    result["on_panel"] = _show_email_panel(result)
+    print(f"[debug] email draft {result['draft_id']} open (on_panel={result['on_panel']})")
+    _say(_email_prompt(result) if result["on_panel"] else result.get("message", "Say yes to send or no to cancel."))
+    result["timestamp"] = time.time()       # voice-only answer window starts after the question
+
+
+def _handle_email_reply(text: str) -> bool:
+    """Route an utterance while an email draft is open. Returns True if it was handled
+    here, False if it should run as a normal command (the draft stays on screen)."""
+    global _email_draft
+    draft = _email_draft
+    on_panel = draft.get("on_panel")
+
+    # Voice-only drafts expire (nothing on screen to remind the user what "yes" means).
+    if not on_panel and time.time() - draft["timestamp"] >= SEND_EMAIL_TIMEOUT:
+        with _pending_lock:
+            if _email_draft is draft:
+                _email_draft = None
+        print("[debug] voice-only email draft expired")
+        if classify_confirmation(text) is not None:
+            _say("Sorry, that question timed out, so I didn't do anything. Please ask again.")
+            return True
+        return False
+
+    decision = classify_confirmation(text)
+    if decision == "ambiguous":
+        _say("Sorry, was that a yes or a no?")
+        draft["timestamp"] = time.time()
+        return True
+    if decision in ("yes", "no"):
+        t0_exec = time.time()
+        if not _finish_email_draft(send=(decision == "yes")):
+            _say("Sorry, that question timed out, so I didn't do anything. Please ask again.")
+        print(f"[timing] execute (confirmed): {time.time() - t0_exec:.2f}s")
+        return True
+
+    if on_panel and not _looks_like_email_edit(text):
+        print("[debug] email draft is open, but this is not an edit - running it as a command")
+        return False
+    if not on_panel and len(text.split()) <= _MIN_EDIT_WORDS:
+        # A word or two that isn't yes/no ("yesterday", "hmm") is not an edit
+        # instruction - ask again instead of letting the LLM rewrite the email.
+        _say("Should I send it? Say yes or no, or tell me what to change.")
+        draft["timestamp"] = time.time()
+        return True
+
+    _edit_email_draft(draft, text)
+    return True
+
+
+def _edit_email_draft(old, text: str) -> None:
+    global _email_draft
+    t0_exec = time.time()
+    address = executor.spoken_email(text)
+    if looks_like_valid_email(address):
+        # The whole reply is an email address ("john dot doe at gmail dot com"):
+        # set it directly - no LLM round trip that could mangle it.
+        result = dict(old, to=address, needs_confirmation=True)
+    else:
+        # Revise what is currently in the draft (including any edits typed in the panel).
+        result = executor.revise_email(
+            old["to"], old["subject"], old["body"], text,
+            walkthrough_index=old.get("walkthrough_index")
+        )
+    print(f"[timing] execute (edit): {time.time() - t0_exec:.2f}s")
+    if isinstance(result, dict) and result.get("needs_confirmation"):
+        result["revised"] = True
+        result["changed"] = {f for f in ("to", "subject", "body") if result.get(f) != old.get(f)}
+        _handle_result(result)              # replaces the draft and refreshes the panel
+    elif isinstance(result, dict):
+        # The revision produced a bad address. With the panel it stays on screen
+        # (red, Send disabled); without it, fall back to asking by voice.
+        result["revised"] = True
+        result["changed"] = {"to"}
+        with _pending_lock:
+            _email_draft = None
+        _handle_result(result)
+    else:
+        # Revision failed (e.g. brain unreachable): keep the draft as it was.
+        old["timestamp"] = time.time()
+        _say(f"{result} The draft is unchanged.")
+
+
 def _handle_result(result):
     global _pending_clarification, _pending_confirmation
     if (isinstance(result, dict) and result.get("needs_clarification")
@@ -389,25 +479,21 @@ def _handle_result(result):
         print(f"[timing] speak: {time.time() - t0_speak:.2f}s")
         # The answer window starts once the question has been heard, not before.
         _pending_clarification["timestamp"] = time.time()
+    elif isinstance(result, dict) and result.get("needs_confirmation") and result.get("kind") == "send_email":
+        _set_email_draft(result)
     elif isinstance(result, dict) and result.get("needs_confirmation"):
         result["timestamp"] = time.time()
-        if result.get("kind") == "send_email":
-            result["draft_id"] = next(_draft_ids)
-            result["speaking"] = True
         with _pending_lock:
             _pending_confirmation = result
         print(f"[debug] _pending_confirmation SET to {result.get('kind')} in _handle_result")
 
         if result.get("kind") == "app_suggestion":
             msg = f"Did you mean {result['suggested']}? Hold the hotkey and say yes or no."
-        elif result.get("kind") == "send_email" and _show_email_panel(result):
-            msg = _email_prompt(result)      # details are on screen
         else:
             msg = result.get("message", "Say yes to confirm or no to cancel.")
         _say(msg)
         # The answer window starts once the question has been heard (TTS can take 10+ s).
         result["timestamp"] = time.time()
-        result["speaking"] = False
     elif isinstance(result, dict) and result.get("needs_followup"):
         msg = result["message"]
         print(msg)
@@ -475,22 +561,16 @@ def _process_audio(audio: np.ndarray, t_record: float):
         _pending_clarification = None
 
     timeout = 15.0
-    if _pending_confirmation:
-        if _pending_confirmation.get("kind") == "send_email":
-            timeout = SEND_EMAIL_TIMEOUT
-        elif _pending_confirmation.get("kind") == "mail_walkthrough":
-            timeout = 45.0
-            
+    if _pending_confirmation and _pending_confirmation.get("kind") == "mail_walkthrough":
+        timeout = 45.0
+
     print(f"[debug] _pending_confirmation CHECKED in _process_audio: is_set={bool(_pending_confirmation)}")
-    
+
     if _pending_confirmation and (time.time() - _pending_confirmation["timestamp"] >= timeout):
         print(f"[debug] _pending_confirmation EXPIRED (timeout={timeout}s), clearing it.")
         with _pending_lock:
-            expired_kind = _pending_confirmation.get("kind") if _pending_confirmation else None
             _pending_confirmation = None
-        if expired_kind == "send_email":
-            _close_panel("Timed out - nothing was sent.", ok=False, delay_ms=3000)
-        if classify_confirmation(text) is not None:
+        if classify_confirmation(text) is not None and not _email_draft:
             # A late yes/no must not silently vanish (or be sent to the LLM as a command).
             msg = "Sorry, that question timed out, so I didn't do anything. Please ask again."
             print(msg)
@@ -537,12 +617,6 @@ def _process_audio(audio: np.ndarray, t_record: float):
             speak(msg)
             _pending_confirmation["timestamp"] = time.time()
             return
-        elif decision in ("yes", "no") and kind == "send_email":
-            t0_exec = time.time()
-            if not _finish_email_draft(send=(decision == "yes")):
-                _say("Sorry, that question timed out, so I didn't do anything. Please ask again.")
-            print(f"[timing] execute (confirmed): {time.time() - t0_exec:.2f}s")
-            return
         elif decision == "yes":
             t0_exec = time.time()
             result = "Okay."
@@ -565,49 +639,12 @@ def _process_audio(audio: np.ndarray, t_record: float):
             print("[debug] _pending_confirmation CLEARED after user said no")
             _say("Okay, I won't do that.")
             return
-        elif kind == "send_email" and len(text.split()) <= _MIN_EDIT_WORDS:
-            # A word or two that isn't yes/no ("yesterday", "hmm") is not an edit
-            # instruction - ask again instead of letting the LLM rewrite the email.
-            msg = "Should I send it? Say yes or no, or tell me what to change."
-            print(msg)
-            speak(msg)
-            _pending_confirmation["timestamp"] = time.time()
-            return
-        elif kind == "send_email":
-            t0_exec = time.time()
-            old = _pending_confirmation
-            address = executor.spoken_email(text)
-            if looks_like_valid_email(address):
-                # The whole reply is an email address ("john dot doe at gmail dot com"):
-                # set it directly - no LLM round trip that could mangle it.
-                result = dict(old, to=address, needs_confirmation=True)
-            else:
-                # Revise what is currently in the draft (including any edits typed in the panel).
-                result = executor.revise_email(
-                    old["to"], old["subject"], old["body"], text,
-                    walkthrough_index=old.get("walkthrough_index")
-                )
-            print(f"[timing] execute (edit): {time.time() - t0_exec:.2f}s")
-            if isinstance(result, dict) and result.get("needs_confirmation"):
-                result["revised"] = True
-                result["changed"] = {f for f in ("to", "subject", "body") if result.get(f) != old.get(f)}
-                _handle_result(result)              # replaces the draft and refreshes the panel
-            elif isinstance(result, dict):
-                # The revision produced a bad address. With the panel it stays on screen
-                # (red, Send disabled); without it, fall back to asking by voice.
-                result["revised"] = True
-                result["changed"] = {"to"}
-                with _pending_lock:
-                    _pending_confirmation = None
-                _handle_result(result)
-            else:
-                # Revision failed (e.g. brain unreachable): keep the draft as it was.
-                old["timestamp"] = time.time()
-                _say(f"{result} The draft is unchanged.")
-            return
         else:
             _pending_confirmation = None
-            print("[debug] _pending_confirmation CLEARED due to unknown kind")
+            print("[debug] _pending_confirmation CLEARED (reply was not yes/no)")
+
+    if _email_draft and _handle_email_reply(text):
+        return
 
     try:
         t0_brain = time.time()
@@ -735,7 +772,7 @@ def _mail_poll_loop():
         new_ones = [e for e in emails if e["id"] not in _seen_message_ids]
         _seen_message_ids = current_ids
 
-        if new_ones and not tts.is_speaking() and not _busy_lock.locked() and _pending_confirmation is None and _pending_clarification is None:
+        if new_ones and not tts.is_speaking() and not _busy_lock.locked() and _pending_confirmation is None and _email_draft is None and _pending_clarification is None:
             for e in new_ones[:3]:
                 sender = e["from"].split("<")[0].strip()
                 msg = f"New email from {sender}: {e['subject']}."

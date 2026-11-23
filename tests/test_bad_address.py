@@ -47,7 +47,7 @@ def test_bad_address_from_voice_edit_keeps_card_open(listener, panel):
     assert panel.last["changed"] == {"to"}
     assert panel.last["body"] == "Hello from Jarvis."          # rest of the draft kept
     assert listener.spoken[-1].startswith("That address doesn't look right. Fix it on screen")
-    assert listener._pending_confirmation["kind"] == "send_email"
+    assert listener._email_draft is not None
 
 
 def test_bad_address_on_first_draft_shows_card(listener, panel):
