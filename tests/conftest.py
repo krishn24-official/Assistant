@@ -40,6 +40,8 @@ def listener():
         mod = importlib.import_module("hotkey_listener")
         mod.has_speech = lambda audio, threshold=50.0: True
         mod.spoken = fake_tts.spoken
+        mod._panel_factory = lambda: None   # voice-only unless a test installs a panel
+        mod._panel = None
         yield mod
         sys.modules.pop("hotkey_listener", None)
 
