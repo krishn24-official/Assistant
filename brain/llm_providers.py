@@ -133,7 +133,9 @@ _PROVIDER_FUNCS = {
 SYSTEM_PROMPT = (
     "You are a voice assistant intent parser. Given a spoken command, "
     "call exactly one of the available tools with the right arguments. "
-    "Never respond with plain text - always use a tool call."
+    "Never respond with plain text - always use a tool call. "
+    "answer_question is only for questions the USER asks you - never use it "
+    "to ask the user for missing details; call the action with what you have instead."
 )
 
 

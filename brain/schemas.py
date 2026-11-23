@@ -208,15 +208,22 @@ TOOLS_OPENAI_FORMAT: List[Dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "send_email",
-            "description": "Compose and send an email. Only use this when the user has given clear content for the email - if unclear, ask what they want to say instead of guessing.",
+            "description": (
+                "Draft an email to send. Use this whenever the user asks to send or write an email, "
+                "even if some details are missing: the draft is shown to the user to check and edit "
+                "before anything is sent. Never ask for missing details with another tool."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "to": {"type": "string"},
-                    "subject": {"type": "string"},
-                    "body": {"type": "string"},
+                    "to": {"type": "string", "description": "recipient email address as spoken, e.g. 'john.doe@gmail.com'"},
+                    "subject": {
+                        "type": "string",
+                        "description": "only if the user said one; otherwise leave empty (a subject is filled in from the body)",
+                    },
+                    "body": {"type": "string", "description": "what the user wants to say, written as the email text"},
                 },
-                "required": ["to", "subject", "body"],
+                "required": ["to", "body"],
             },
         },
     },

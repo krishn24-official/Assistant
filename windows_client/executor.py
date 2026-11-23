@@ -351,7 +351,23 @@ def check_mail() -> dict | str:
         return f"Failed to check mail: {e}"
 
 
-def send_email_action(to: str, subject: str, body: str) -> dict:
+_SUBJECT_WORDS = 6
+
+
+def default_subject(body: str) -> str:
+    """A short subject taken from the start of the body, used when none was spoken.
+    It is shown in the draft panel, so the user can still change it."""
+    words = re.sub(r"\s+", " ", body).strip().split(" ")
+    subject = " ".join(words[:_SUBJECT_WORDS]).rstrip(".,!?;:")
+    if len(words) > _SUBJECT_WORDS:
+        subject += "..."
+    return subject[:1].upper() + subject[1:] if subject else "(no subject)"
+
+
+def send_email_action(to: str, subject: str = "", body: str = "", **_ignored) -> dict:
+    # **_ignored: the model sometimes adds extra fields (cc, tone...); don't crash on them.
+    subject = (subject or "").strip() or default_subject(body or "")
+    body = body or ""
     if not looks_like_valid_email(to):
         return {
             "needs_clarification": True,
