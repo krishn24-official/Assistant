@@ -5,6 +5,9 @@ __pycache__/
 .pytest_cache/
 brain/credentials.json
 brain/token.json
+# Personal data built locally - never commit
+brain/contacts.json
+voice_samples/
 
 # Android Client
 android_client/*.iml

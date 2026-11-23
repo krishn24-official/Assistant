@@ -313,12 +313,17 @@ def _show_email_panel(result) -> bool:
 
 def _email_prompt(result) -> str:
     """Short spoken prompt used when the draft is visible on screen."""
+    note = result.get("recipient_note")
     if not looks_like_valid_email(result.get("to", "")):
+        if note:                                  # e.g. "I couldn't find Vikram in your contacts."
+            return f"{note} Type the address on screen, or say it."
         return "That address doesn't look right. Fix it on screen, or say the correct address."
     if result.get("revised"):
-        return "Updated. Say send, or tell me what to change."
+        return f"Updated{', now ' + note if note else ''}. Say send, or tell me what to change."
     if result.get("walkthrough_index") is not None:
         return "Here's your reply. Say send, or tell me what to change."
+    if note:
+        return f"Here's your draft {note}. Say send, or tell me what to change."
     return "Here's your draft. Say send, or tell me what to change."
 
 
@@ -360,7 +365,7 @@ def _address_retry_as_draft(result):
     draft = {
         "needs_confirmation": True, "kind": "send_email",
         "to": result.get("to", ""), "subject": pending.get("subject", ""), "body": pending.get("body", ""),
-        "message": result["message"],
+        "message": result["message"], "recipient_note": result.get("recipient_note"),
         "revised": result.get("revised", False), "changed": result.get("changed", set()),
     }
     if pending.get("walkthrough_index") is not None:

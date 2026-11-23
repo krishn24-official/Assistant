@@ -364,16 +364,44 @@ def default_subject(body: str) -> str:
     return subject[:1].upper() + subject[1:] if subject else "(no subject)"
 
 
+def resolve_recipient(to: str):
+    """If `to` is a name ("Priya", "myself") rather than an address, look it up in the
+    contacts built from sent mail. Returns (address_or_original, note_for_the_user)."""
+    to = (to or "").strip()
+    if looks_like_valid_email(to) or not to:
+        return to, None
+    try:
+        resp = requests.post(f"{BRAIN_URL}/contacts/resolve", json={"name": to},
+                             headers=BRAIN_HEADERS, timeout=30)
+        if resp.status_code != 200:
+            return to, None
+        matches = resp.json().get("matches", [])
+    except Exception:
+        return to, None
+    if not matches:
+        return to, f"I couldn't find {to} in your contacts."
+    first = matches[0]
+    if first.get("self"):
+        return first["email"], "to yourself"
+    note = f"to {first['name']}"
+    if len(matches) > 1:
+        others = " and ".join(m["name"] for m in matches[1:])
+        note += f" (I also found {others} - change it if needed)"
+    return first["email"], note
+
+
 def send_email_action(to: str, subject: str = "", body: str = "", **_ignored) -> dict:
     # **_ignored: the model sometimes adds extra fields (cc, tone...); don't crash on them.
     subject = (subject or "").strip() or default_subject(body or "")
     body = body or ""
+    to, recipient_note = resolve_recipient(to)
     if not looks_like_valid_email(to):
         return {
             "needs_clarification": True,
             "action": "email_address_retry",
             "message": f"That address doesn't look right: {to}. Can you say the email address again, clearly?",
             "to": to,
+            "recipient_note": recipient_note,
             "pending": {"subject": subject, "body": body}
         }
     return {
@@ -381,6 +409,7 @@ def send_email_action(to: str, subject: str = "", body: str = "", **_ignored) ->
         "kind": "send_email",
         "message": f"Ready to send to {to}, subject: {subject}. It says: {_spoken_preview(body)} Say yes to send or no to cancel.",
         "to": to,
+        "recipient_note": recipient_note,
         "subject": subject,
         "body": body
     }
@@ -413,13 +442,17 @@ def revise_email(to: str, subject: str, body: str, instruction: str, walkthrough
         new_to = data.get("to", to)
         new_subject = data.get("subject", subject)
         new_body = data.get("body", body)
-        
+        recipient_note = None
+        if new_to != to:
+            new_to, recipient_note = resolve_recipient(new_to)   # "send it to Priya instead"
+
         if not looks_like_valid_email(new_to):
             return {
                 "needs_clarification": True,
                 "action": "email_address_retry",
                 "message": f"That address doesn't look right: {new_to}. Can you say the email address again, clearly?",
                 "to": new_to,
+                "recipient_note": recipient_note,
                 "pending": {"subject": new_subject, "body": new_body, "walkthrough_index": walkthrough_index}
             }
 
@@ -428,6 +461,7 @@ def revise_email(to: str, subject: str, body: str, instruction: str, walkthrough
             "kind": "send_email",
             "message": f"Revised. Sending to {new_to}, subject: {new_subject}. Body: {new_body}. Say yes to send or no to cancel.",
             "to": new_to,
+            "recipient_note": recipient_note,
             "subject": new_subject,
             "body": new_body
         }

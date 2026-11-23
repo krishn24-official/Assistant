@@ -17,6 +17,19 @@ sys.path.insert(0, os.path.join(ROOT, "brain"))
 sys.path.insert(0, os.path.join(ROOT, "windows_client"))
 
 
+@pytest.fixture(autouse=True)
+def no_real_network():
+    """No test may reach a real server (e.g. a brain running on this PC, or Gmail).
+    Tests that need HTTP patch requests.post/get themselves, which bypasses this."""
+    import requests
+
+    def blocked(self, method, url, *args, **kwargs):
+        raise requests.ConnectionError(f"network disabled in tests: {method} {url}")
+
+    with mock.patch("requests.sessions.Session.request", blocked):
+        yield
+
+
 @pytest.fixture()
 def listener():
     """Import hotkey_listener with every hardware module stubbed out."""

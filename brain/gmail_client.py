@@ -88,6 +88,57 @@ def send_email(to: str, subject: str, body: str):
     
     service.users().messages().send(userId="me", body=create_message).execute()
 
+def get_profile_email() -> str:
+    """The signed-in user's own address (no extra permission needed)."""
+    return get_gmail_service().users().getProfile(userId="me").execute()["emailAddress"]
+
+
+def list_sent_recipients(max_messages: int = 300) -> list:
+    """People the user has emailed, from the To/Cc headers of sent mail.
+    Reads headers only (format=metadata), never message bodies.
+    Returns [{"name", "email", "count", "last"}], most-emailed first."""
+    from email.utils import getaddresses
+
+    service = get_gmail_service()
+    ids, page = [], None
+    while len(ids) < max_messages:
+        res = service.users().messages().list(
+            userId="me", q="in:sent", maxResults=min(100, max_messages - len(ids)), pageToken=page
+        ).execute()
+        ids += [m["id"] for m in res.get("messages", [])]
+        page = res.get("nextPageToken")
+        if not page:
+            break
+
+    people = {}
+
+    def collect(_request_id, response, exception):
+        if exception is not None:
+            return
+        headers = response.get("payload", {}).get("headers", [])
+        values = [h["value"] for h in headers if h["name"].lower() in ("to", "cc")]
+        when = int(response.get("internalDate", 0))
+        for name, addr in getaddresses(values):
+            addr = addr.strip().lower()
+            if "@" not in addr:
+                continue
+            p = people.setdefault(addr, {"name": "", "email": addr, "count": 0, "last": 0})
+            p["count"] += 1
+            p["last"] = max(p["last"], when)
+            name = name.strip().strip('"').strip()
+            if name and not p["name"]:
+                p["name"] = name
+
+    for i in range(0, len(ids), 50):          # Gmail batch requests: keep well under the 100 limit
+        batch = service.new_batch_http_request(callback=collect)
+        for mid in ids[i:i + 50]:
+            batch.add(service.users().messages().get(
+                userId="me", id=mid, format="metadata", metadataHeaders=["To", "Cc"]))
+        batch.execute()
+
+    return sorted(people.values(), key=lambda p: (-p["count"], -p["last"]))
+
+
 def mark_as_read(message_id: str):
     service = get_gmail_service()
     service.users().messages().modify(

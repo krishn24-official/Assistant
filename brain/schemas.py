@@ -216,7 +216,14 @@ TOOLS_OPENAI_FORMAT: List[Dict[str, Any]] = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "to": {"type": "string", "description": "recipient email address as spoken, e.g. 'john.doe@gmail.com'"},
+                    "to": {
+                        "type": "string",
+                        "description": (
+                            "the email address if the user said or spelled one (e.g. 'john.doe@gmail.com'); "
+                            "otherwise the person's name exactly as said (e.g. 'Priya', 'myself'). "
+                            "Never invent an address - a name is looked up in the user's contacts."
+                        ),
+                    },
                     "subject": {
                         "type": "string",
                         "description": "only if the user said one; otherwise leave empty (a subject is filled in from the body)",

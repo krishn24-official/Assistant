@@ -10,6 +10,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+import contacts
 import memory
 import gmail_client
 from config import settings
@@ -43,6 +44,30 @@ async def require_auth(request: Request, call_next):
 
 class IntentRequest(BaseModel):
     text: str
+
+
+class ResolveContactRequest(BaseModel):
+    name: str
+
+
+@app.get("/contacts")
+def get_contacts(refresh: bool = False):
+    """Summary for the client: how many contacts and which names to prime speech recognition with.
+    Addresses are not returned here; use /contacts/resolve for a specific name."""
+    try:
+        data = contacts.load(refresh=refresh)
+    except gmail_client.GmailNotConnected as e:
+        raise HTTPException(status_code=503, detail=str(e))
+    return {"count": len(data["contacts"]), "updated": data["updated"], "names": contacts.hint_names(data)}
+
+
+@app.post("/contacts/resolve")
+def resolve_contact(req: ResolveContactRequest):
+    try:
+        data = contacts.load()
+    except gmail_client.GmailNotConnected as e:
+        raise HTTPException(status_code=503, detail=str(e))
+    return {"matches": contacts.resolve(req.name, data)}
 
 
 class RememberRequest(BaseModel):
