@@ -17,6 +17,42 @@ sys.path.insert(0, os.path.join(ROOT, "brain"))
 sys.path.insert(0, os.path.join(ROOT, "windows_client"))
 
 
+class FakeBrain:
+    """Stands in for the brain over HTTP (requests.post), routing by URL.
+    `intent` is a dict, or a function of the /intent request body."""
+
+    def __init__(self, intent=None, matches=None):
+        self.intent = intent or {"action": "no_action", "params": {"reason": "x"}}
+        self.matches = matches or []
+        self.calls = []
+        self.sent = []
+
+    def post(self, url, json=None, **kwargs):
+        self.calls.append((url, json))
+        r = mock.Mock(status_code=200)
+        r.raise_for_status = lambda: None
+        if url.endswith("/intent"):
+            r.json.return_value = self.intent(json) if callable(self.intent) else self.intent
+        elif url.endswith("/gmail/send"):
+            self.sent.append(json)
+            r.json.return_value = {"ok": True}
+        elif url.endswith("/contacts/resolve"):
+            r.json.return_value = {"matches": self.matches}
+        else:
+            r.json.return_value = {}
+        return r
+
+    def requests_to(self, path):
+        return [body for url, body in self.calls if url.endswith(path)]
+
+
+@pytest.fixture()
+def brain():
+    b = FakeBrain()
+    with mock.patch("requests.post", b.post):
+        yield b
+
+
 @pytest.fixture(autouse=True)
 def no_real_network():
     """No test may reach a real server (e.g. a brain running on this PC, or Gmail).

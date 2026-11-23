@@ -278,23 +278,6 @@ def _panel_edit(draft_id, field, value):
             p["timestamp"] = time.time()
 
 
-# Words that mark an utterance as an edit to the open email draft. Anything else said
-# while the draft is on screen is handled as a normal command (the draft stays open).
-_EDIT_WORDS = {
-    "subject", "body", "recipient", "address", "change", "replace", "add", "remove", "delete",
-    "make", "write", "rewrite", "rephrase", "reword", "say", "saying", "instead", "spelling",
-    "spell", "spelled", "mistake", "typo", "formal", "informal", "casual", "shorter", "longer",
-    "polite", "fix", "tone", "signature", "sign", "mention", "include", "line", "sentence",
-    "word", "greeting", "title", "cc",
-}
-
-
-def _looks_like_email_edit(text: str) -> bool:
-    if looks_like_valid_email(executor.spoken_email(text)):
-        return True
-    words = set(re.findall(r"[a-z']+", text.lower()))
-    return bool(words & _EDIT_WORDS)
-
 
 def _panel_decision(draft_id, send: bool):
     """Send / Cancel button (runs on its own thread)."""
@@ -430,9 +413,6 @@ def _handle_email_reply(text: str) -> bool:
         print(f"[timing] execute (confirmed): {time.time() - t0_exec:.2f}s")
         return True
 
-    if on_panel and not _looks_like_email_edit(text):
-        print("[debug] email draft is open, but this is not an edit - running it as a command")
-        return False
     if not on_panel and len(text.split()) <= _MIN_EDIT_WORDS:
         # A word or two that isn't yes/no ("yesterday", "hmm") is not an edit
         # instruction - ask again instead of letting the LLM rewrite the email.
@@ -440,41 +420,86 @@ def _handle_email_reply(text: str) -> bool:
         draft["timestamp"] = time.time()
         return True
 
-    _edit_email_draft(draft, text)
-    return True
-
-
-def _edit_email_draft(old, text: str) -> None:
-    global _email_draft
-    t0_exec = time.time()
     address = executor.spoken_email(text)
     if looks_like_valid_email(address):
         # The whole reply is an email address ("john dot doe at gmail dot com"):
         # set it directly - no LLM round trip that could mangle it.
-        result = dict(old, to=address, needs_confirmation=True)
+        _apply_draft_edit(draft, {"to": address})
+        return True
+
+    # Let the brain decide, seeing the draft: an edit to it, or a separate command?
+    intent = _ask_brain(text, context=_draft_context(draft))
+    if intent is None:
+        draft["timestamp"] = time.time()
+        return True                          # error already spoken; draft unchanged
+    if intent.get("action") == "edit_draft":
+        _apply_draft_edit(draft, intent.get("params") or {})
     else:
-        # Revise what is currently in the draft (including any edits typed in the panel).
-        result = executor.revise_email(
-            old["to"], old["subject"], old["body"], text,
-            walkthrough_index=old.get("walkthrough_index")
-        )
-    print(f"[timing] execute (edit): {time.time() - t0_exec:.2f}s")
-    if isinstance(result, dict) and result.get("needs_confirmation"):
-        result["revised"] = True
-        result["changed"] = {f for f in ("to", "subject", "body") if result.get(f) != old.get(f)}
-        _handle_result(result)              # replaces the draft and refreshes the panel
-    elif isinstance(result, dict):
-        # The revision produced a bad address. With the panel it stays on screen
-        # (red, Send disabled); without it, fall back to asking by voice.
-        result["revised"] = True
-        result["changed"] = {"to"}
+        print("[debug] email draft is open, but this is a separate command")
+        _run_intent(intent)                  # the draft stays open
+    return True
+
+
+# Sent with each utterance while a draft is open, so the brain can tell edits
+# ("right from Naruto" = write "from Naruto") from new commands ("open chrome").
+_DRAFT_GUIDE = (
+    "While this draft is open, assume the user is most likely talking about it. Speech recognition "
+    "often mishears 'write' as 'right' and names as similar words, so short or garbled phrases about "
+    "wording, names or sign-offs ('right from X', 'in place of your name put X') are edits: call "
+    "edit_draft. Only treat it as a new command if it clearly is one (open an app, play something, "
+    "search, a question)."
+)
+_MAX_CONTEXT_BODY = 1500
+
+
+def _draft_context(draft) -> str:
+    """The draft as currently shown (including anything typed in the panel)."""
+    body = draft.get("body", "")
+    if len(body) > _MAX_CONTEXT_BODY:
+        body = body[:_MAX_CONTEXT_BODY] + " ..."
+    return (f"An email draft is open on the user's screen:\nTo: {draft.get('to', '')}\n"
+            f"Subject: {draft.get('subject', '')}\nBody:\n{body}\n{_DRAFT_GUIDE}")
+
+
+def _apply_draft_edit(old, params: dict) -> None:
+    """Apply changed fields from the brain's edit_draft (or a spoken address) and show the result."""
+    global _email_draft
+    fields = ("to", "subject", "body")
+    new = {f: params[f] for f in fields if isinstance(params.get(f), str) and params[f].strip()}
+    if not new:
+        old["timestamp"] = time.time()
+        _say("I didn't catch what to change, so the draft is unchanged.")
+        return
+
+    to, note = old["to"], old.get("recipient_note")
+    if new.get("to") and new["to"] != old["to"]:
+        to, note = executor.resolve_recipient(new["to"])     # "send it to Priya instead"
+    subject = new.get("subject", old["subject"])
+    body = new.get("body", old["body"])
+    changed = {f for f, v in (("to", to), ("subject", subject), ("body", body)) if v != old.get(f)}
+
+    if looks_like_valid_email(to):
+        result = {
+            "needs_confirmation": True, "kind": "send_email", "to": to, "subject": subject, "body": body,
+            "recipient_note": note if "to" in changed else None,
+            "message": (f"Updated. Sending to {to}, subject: {subject}. It says: "
+                        f"{executor._spoken_preview(body)} Say yes to send or no to cancel."),
+        }
+    else:
+        # Bad address: with the panel it stays on screen (red, Send disabled);
+        # without it, fall back to asking by voice.
+        result = {
+            "needs_clarification": True, "action": "email_address_retry", "to": to, "recipient_note": note,
+            "message": f"That address doesn't look right: {to}. Can you say the email address again, clearly?",
+            "pending": {"subject": subject, "body": body, "walkthrough_index": old.get("walkthrough_index")},
+        }
         with _pending_lock:
             _email_draft = None
-        _handle_result(result)
-    else:
-        # Revision failed (e.g. brain unreachable): keep the draft as it was.
-        old["timestamp"] = time.time()
-        _say(f"{result} The draft is unchanged.")
+    if old.get("walkthrough_index") is not None:
+        result["walkthrough_index"] = old["walkthrough_index"]
+    result["revised"] = True
+    result["changed"] = changed
+    _handle_result(result)                   # replaces the draft and refreshes the panel
 
 
 def _handle_result(result):
@@ -665,25 +690,35 @@ def _process_audio(audio: np.ndarray, t_record: float):
     if _email_draft and _handle_email_reply(text):
         return
 
+    intent = _ask_brain(text)
+    if intent is not None:
+        _run_intent(intent)
+
+
+def _ask_brain(text: str, context: str = None):
+    """Text -> structured intent from the brain, or None (the error has been spoken)."""
     try:
         t0_brain = time.time()
-        resp = requests.post(f"{BRAIN_URL}/intent", json={"text": text}, headers=BRAIN_HEADERS, timeout=25)
+        resp = requests.post(f"{BRAIN_URL}/intent", json={"text": text, "context": context},
+                             headers=BRAIN_HEADERS, timeout=25)
         resp.raise_for_status()
         intent = resp.json()
-        t_brain = time.time()
-        print(f"[timing] brain API: {t_brain - t0_brain:.2f}s")
+        print(f"[timing] brain API: {time.time() - t0_brain:.2f}s")
     except requests.RequestException as e:
         speak("Sorry, I couldn't reach the brain service.")
         print(f"Error calling brain: {e}")
-        return
-
+        return None
     print(f"Intent: {intent}")
-    
+    return intent
+
+
+def _run_intent(intent: dict) -> None:
     t0_exec = time.time()
-    result = execute(intent)
-    t_exec = time.time()
-    print(f"[timing] execute: {t_exec - t0_exec:.2f}s")
-    
+    if intent.get("action") == "edit_draft":
+        result = "There's no email draft open to change."
+    else:
+        result = execute(intent)
+    print(f"[timing] execute: {time.time() - t0_exec:.2f}s")
     _handle_result(result)
 
 

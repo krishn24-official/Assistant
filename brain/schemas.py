@@ -228,9 +228,41 @@ TOOLS_OPENAI_FORMAT: List[Dict[str, Any]] = [
                         "type": "string",
                         "description": "only if the user said one; otherwise leave empty (a subject is filled in from the body)",
                     },
-                    "body": {"type": "string", "description": "what the user wants to say, written as the email text"},
+                    "body": {
+                        "type": "string",
+                        "description": (
+                            "exactly what the user wants to say, as short as they said it. Do not add a "
+                            "greeting, sign-off or extra sentences unless asked, and never use placeholders "
+                            "like [Your Name] or [Recipient]."
+                        ),
+                    },
                 },
                 "required": ["to", "body"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "edit_draft",
+            "description": (
+                "Change the email draft that is currently open (shown in the context). Use this when the "
+                "user is correcting or changing that draft in any way: recipient, subject, wording, "
+                "spelling, sign-off, tone, adding or removing text - even if they phrase it loosely or "
+                "speech recognition garbled a word (e.g. 'right' for 'write'). Keep all existing text "
+                "unless the user asks to remove or replace it: additions such as a sign-off "
+                "('from Naruto') go at the end of the body. Return the full new text of every field "
+                "that changes; leave out fields that stay the same. "
+                "If no draft is open, or the user asks for something unrelated, use another tool."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "to": {"type": "string", "description": "new recipient: address, or a name as said"},
+                    "subject": {"type": "string", "description": "the complete new subject"},
+                    "body": {"type": "string", "description": "the complete new body, no placeholders"},
+                },
+                "required": [],
             },
         },
     },

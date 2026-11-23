@@ -592,8 +592,8 @@ RESOLVE_CLARIFICATION = {
 
 
 def execute(intent: dict) -> str:
-    action = intent["action"]
-    params = intent.get("params", {})
+    action = intent.get("action")
+    params = intent.get("params") or {}
     handler = DISPATCH.get(action)
     if not handler:
         return f"Don't know how to handle action '{action}' yet."

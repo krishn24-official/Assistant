@@ -135,18 +135,40 @@ def test_app_question_while_draft_open_does_not_replace_draft(listener, panel):
     assert len(_sent(post)) == 1
 
 
-@pytest.mark.parametrize("utterance", ["change the subject to monday meeting",
-                                       "there is a spelling mistake in the body",
-                                       "make it more formal",
-                                       "johndoe42 at gmail dot com"])
-def test_edit_phrases_are_recognised(listener, utterance):
-    assert listener._looks_like_email_edit(utterance)
+def test_brain_sees_the_draft_including_typed_changes(listener, panel, brain):
+    """Found in live testing: 'Right from Naruto' was not recognised as an edit by keywords.
+    Now the brain decides, seeing exactly what is on screen."""
+    _draft(listener)
+    panel.last["on_edit"]("body", "Report is ready. Numbers attached.")
+    say(listener, "Right from Naruto.")
+    (req,) = brain.requests_to("/intent")
+    assert req["text"] == "Right from Naruto."
+    ctx = req["context"]
+    assert "To: boss@example.com" in ctx and "Subject: Project update" in ctx
+    assert "Numbers attached." in ctx and "edit_draft" in ctx
 
 
-@pytest.mark.parametrize("utterance", ["open chrome", "play arijit singh songs on youtube",
-                                       "what is the weather today", "search for AI news"])
-def test_commands_are_not_mistaken_for_edits(listener, utterance):
-    assert not listener._looks_like_email_edit(utterance)
+def test_edit_draft_with_name_resolves_contact(listener, panel, brain):
+    _draft(listener)
+    brain.intent = {"action": "edit_draft", "params": {"to": "Priya"}}
+    brain.matches = [{"name": "Priya Sharma", "email": "priya@example.com"}]
+    say(listener, "send it to priya instead")
+    assert panel.last["to"] == "priya@example.com" and panel.last["changed"] == {"to"}
+    assert listener.spoken[-1] == "Updated, now to Priya Sharma. Say send, or tell me what to change."
+
+
+def test_empty_edit_keeps_draft(listener, panel, brain):
+    _draft(listener)
+    brain.intent = {"action": "edit_draft", "params": {}}
+    say(listener, "hmm change that thing")
+    assert listener._email_draft["body"] == "Report is ready."
+    assert listener.spoken[-1] == "I didn't catch what to change, so the draft is unchanged."
+
+
+def test_edit_draft_with_no_draft_open(listener, brain):
+    brain.intent = {"action": "edit_draft", "params": {"subject": "x"}}
+    say(listener, "change the subject to x")
+    assert listener.spoken[-1] == "There's no email draft open to change."
 
 
 def test_bad_address_typed_in_panel_is_not_sent(listener, panel):
@@ -159,23 +181,23 @@ def test_bad_address_typed_in_panel_is_not_sent(listener, panel):
     assert "doesn't look right" in listener.spoken[-1]
 
 
-def test_voice_edit_refreshes_panel_and_highlights_change(listener, panel):
+def test_voice_edit_refreshes_panel_and_highlights_change(listener, panel, brain):
     _draft(listener)
-    with mock.patch.object(executor.requests, "post") as post:
-        post.return_value.json.return_value = {"to": "boss@example.com", "subject": "Monday meeting",
-                                               "body": "Report is ready."}
-        say(listener, "change the subject to monday meeting")
+    brain.intent = {"action": "edit_draft", "params": {"subject": "Monday meeting"}}
+    say(listener, "change the subject to monday meeting")
     assert panel.last["subject"] == "Monday meeting"
+    assert panel.last["body"] == "Report is ready."             # untouched field kept
     assert panel.last["changed"] == {"subject"}
     assert listener.spoken[-1] == "Updated. Say send, or tell me what to change."
+    assert not brain.requests_to("/revise-email")               # one LLM call, not two
 
 
 def test_failed_voice_edit_keeps_the_draft(listener, panel):
     _draft(listener)
-    with mock.patch.object(executor.requests, "post", side_effect=executor.requests.ConnectionError("down")):
+    with mock.patch("requests.post", side_effect=executor.requests.ConnectionError("down")):
         say(listener, "change the subject to monday meeting")
     assert listener._email_draft["subject"] == "Project update"
-    assert "The draft is unchanged." in listener.spoken[-1]
+    assert listener.spoken[-1] == "Sorry, I couldn't reach the brain service."
 
 
 # ---- the real Tk window -------------------------------------------------------

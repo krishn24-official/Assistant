@@ -5,6 +5,7 @@ over HTTP - it's the only place LLM calls happen.
 Run: uvicorn main:app --reload --port 8008
 """
 import hmac
+from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -44,6 +45,7 @@ async def require_auth(request: Request, call_next):
 
 class IntentRequest(BaseModel):
     text: str
+    context: Optional[str] = None
 
 
 class ResolveContactRequest(BaseModel):
@@ -108,9 +110,10 @@ class MarkReadRequest(BaseModel):
 
 @app.post("/intent")
 def get_intent(req: IntentRequest):
-    """Turn a transcribed command into a structured action."""
+    """Turn a transcribed command into a structured action. `context` describes what is
+    on the user's screen (e.g. an open email draft) so edits to it can be recognised."""
     try:
-        return parse_intent(req.text)
+        return parse_intent(req.text, extra_context=req.context)
     except ProviderError as e:
         raise HTTPException(status_code=502, detail=str(e))
 

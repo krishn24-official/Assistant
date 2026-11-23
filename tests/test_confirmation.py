@@ -155,15 +155,14 @@ def test_short_non_answer_reasks_instead_of_rewriting_email(listener, utterance)
     assert not _sent(post)
 
 
-def test_real_edit_instruction_still_revises(listener):
+def test_real_edit_instruction_still_revises(listener, brain):
     _pending_send(listener)
-    with mock.patch.object(executor.requests, "post") as post:
-        post.return_value.json.return_value = {"to": "boss@example.com", "subject": "resignation",
-                                               "body": "I quit, effective Friday."}
-        say(listener, "add effective friday to the body")
-    assert any("/revise-email" in c.args[0] for c in post.call_args_list)
+    brain.intent = {"action": "edit_draft", "params": {"body": "I quit, effective Friday."}}
+    say(listener, "add effective friday to the body")
+    assert "I quit" in brain.requests_to("/intent")[0]["context"]     # the brain saw the draft
     assert listener._email_draft["body"] == "I quit, effective Friday."
-    assert not _sent(post)
+    assert "I quit, effective Friday." in listener.spoken[-1]         # voice-only: read back
+    assert not brain.sent
 
 
 def test_hotkey_auto_repeat_while_recording_is_silent(listener, capsys):
