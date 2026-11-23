@@ -230,12 +230,6 @@ class ConfirmPanel:
                 self._paint(w, C["changed"])
                 self.root.after(HIGHLIGHT_MS, lambda w=w: self._paint(w, self._defaults[w]))
 
-    def _paint(self, w, color):
-        """Background for a field, including the padded border frame around entries."""
-        w.configure(bg=color)
-        if hasattr(w, "box"):
-            w.box.configure(bg=color)
-
         s = self._scale
         w, h = int(WIDTH * s), int(HEIGHT * s)
         sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
@@ -243,6 +237,12 @@ class ConfirmPanel:
         self.root.deiconify()
         self.root.lift()
         self.root.attributes("-topmost", True)
+
+    def _paint(self, w, color):
+        """Background for a field, including the padded border frame around entries."""
+        w.configure(bg=color)
+        if hasattr(w, "box"):
+            w.box.configure(bg=color)
 
     def _do_close(self, status, ok, delay_ms):
         self._closing = True
