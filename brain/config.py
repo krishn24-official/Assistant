@@ -39,8 +39,13 @@ class Settings:
     gemini_model: str = os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite")
 
     db_path: str = os.getenv("DB_PATH", "assistant_memory.db")
-    host: str = os.getenv("HOST", "0.0.0.0")
+    host: str = os.getenv("HOST", "127.0.0.1")
     port: int = int(os.getenv("PORT", "8008"))
+
+    # Shared secret for every API request (header X-Assistant-Token).
+    # Empty = only requests from this PC (loopback) are accepted.
+    # Set it before exposing the brain to the LAN (e.g. for the Android app).
+    api_token: str = os.getenv("ASSISTANT_TOKEN", "")
 
 
 settings = Settings()

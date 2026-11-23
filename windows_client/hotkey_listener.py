@@ -26,7 +26,8 @@ from faster_whisper import WhisperModel
 import openwakeword
 from openwakeword.model import Model
 
-from executor import execute, RESOLVE_CLARIFICATION
+from executor import execute, RESOLVE_CLARIFICATION, BRAIN_HEADERS
+from confirmation import classify_confirmation
 from tts import speak
 import tts
 
@@ -64,6 +65,8 @@ _last_print_time = 0
 _pending_confirmation = None
 _pending_clarification = None
 _last_wake_word_time = 0
+# Replies to "send this email?" shorter than this (and not yes/no) are re-asked, not treated as edits.
+_MIN_EDIT_WORDS = 2
 
 CHUNK_SIZE = 1280
 MAX_CHUNKS = int(SAMPLE_RATE * 1.5 / CHUNK_SIZE)
@@ -207,6 +210,8 @@ def _handle_result(result):
         t0_speak = time.time()
         speak(msg)
         print(f"[timing] speak: {time.time() - t0_speak:.2f}s")
+        # The answer window starts once the question has been heard, not before.
+        _pending_clarification["timestamp"] = time.time()
     elif isinstance(result, dict) and result.get("needs_confirmation"):
         _pending_confirmation = result
         print(f"[debug] _pending_confirmation SET to {result.get('kind')} in _handle_result")
@@ -221,6 +226,8 @@ def _handle_result(result):
         t0_speak = time.time()
         speak(msg)
         print(f"[timing] speak: {time.time() - t0_speak:.2f}s")
+        # The answer window starts once the question has been heard (TTS can take 10+ s).
+        result["timestamp"] = time.time()
     elif isinstance(result, dict) and result.get("needs_followup"):
         msg = result["message"]
         print(msg)
@@ -300,12 +307,16 @@ def _process_audio(audio: np.ndarray, t_record: float):
     if _pending_confirmation and (time.time() - _pending_confirmation["timestamp"] >= timeout):
         print(f"[debug] _pending_confirmation EXPIRED (timeout={timeout}s), clearing it.")
         _pending_confirmation = None
+        if classify_confirmation(text) is not None:
+            # A late yes/no must not silently vanish (or be sent to the LLM as a command).
+            msg = "Sorry, that question timed out, so I didn't do anything. Please ask again."
+            print(msg)
+            speak(msg)
+            return
 
     if _pending_confirmation:
         print(f"[debug] _pending_confirmation ACTIVE and unexpired (kind: {_pending_confirmation.get('kind')})")
-        t_lower = text.lower()
         kind = _pending_confirmation.get("kind")
-        is_short = len(t_lower.split()) <= 5
         
         if kind == "mail_walkthrough":
             index = _pending_confirmation["index"]
@@ -345,10 +356,20 @@ def _process_audio(audio: np.ndarray, t_record: float):
                 _handle_result(res)
                 return
 
-        elif is_short and any(w in t_lower for w in ["yes", "yeah", "yep", "correct"]):
+        decision = classify_confirmation(text)
+
+        if decision == "ambiguous":
+            # Mixed answer like "yes wait no" - keep the pending action and ask again.
+            msg = "Sorry, was that a yes or a no?"
+            print(msg)
+            speak(msg)
+            _pending_confirmation["timestamp"] = time.time()
+            return
+        elif decision == "yes":
             t0_exec = time.time()
             walkthrough_idx = _pending_confirmation.get("walkthrough_index") if kind == "send_email" else None
-            
+            result = "Okay."
+
             if kind == "app_suggestion":
                 intent = {
                     "action": _pending_confirmation["original_action"],
@@ -364,6 +385,8 @@ def _process_audio(audio: np.ndarray, t_record: float):
                 )
                 _pending_confirmation = None
                 print("[debug] _pending_confirmation CLEARED in send_email confirm")
+            else:
+                _pending_confirmation = None
             t_exec = time.time()
             print(f"[timing] execute (confirmed): {t_exec - t0_exec:.2f}s")
             
@@ -382,14 +405,12 @@ def _process_audio(audio: np.ndarray, t_record: float):
                     speak(msg)
                     print(f"[timing] speak: {time.time() - t0_speak:.2f}s")
             return
-        elif is_short and any(w in t_lower for w in ["no", "nope", "cancel", "never mind"]):
+        elif decision == "no":
             walkthrough_idx = _pending_confirmation.get("walkthrough_index") if kind == "send_email" else None
-            if kind == "send_email":
-                msg = "Okay, I won't send it."
-            else:
-                speak("Okay, I won't do that.")
-                _pending_confirmation = None
-                print("[debug] _pending_confirmation CLEARED in generic confirmation 'no'")
+            msg = "Okay, I won't send it." if kind == "send_email" else "Okay, I won't do that."
+            # Always clear: a declined action must never be executable by a later "yes".
+            _pending_confirmation = None
+            print("[debug] _pending_confirmation CLEARED after user said no")
             print(msg)
             
             t0_speak = time.time()
@@ -408,6 +429,14 @@ def _process_audio(audio: np.ndarray, t_record: float):
                     t0_speak = time.time()
                     speak(msg)
                     print(f"[timing] speak: {time.time() - t0_speak:.2f}s")
+            return
+        elif kind == "send_email" and len(text.split()) <= _MIN_EDIT_WORDS:
+            # A word or two that isn't yes/no ("yesterday", "hmm") is not an edit
+            # instruction - ask again instead of letting the LLM rewrite the email.
+            msg = "Should I send it? Say yes or no, or tell me what to change."
+            print(msg)
+            speak(msg)
+            _pending_confirmation["timestamp"] = time.time()
             return
         elif kind == "send_email":
             t0_exec = time.time()
@@ -431,7 +460,7 @@ def _process_audio(audio: np.ndarray, t_record: float):
 
     try:
         t0_brain = time.time()
-        resp = requests.post(f"{BRAIN_URL}/intent", json={"text": text}, timeout=25)
+        resp = requests.post(f"{BRAIN_URL}/intent", json={"text": text}, headers=BRAIN_HEADERS, timeout=25)
         resp.raise_for_status()
         intent = resp.json()
         t_brain = time.time()
@@ -485,7 +514,12 @@ def _handle_wake_word_command():
 
 def handle_command():
     global _last_print_time
-    
+
+    if _is_recording:
+        # Windows auto-repeats the hotkey ~15-30x/s while it is held down.
+        # Those repeats belong to the recording already in progress - ignore silently.
+        return
+
     print(f"[debug] handle_command called, lock_held={_busy_lock.locked()}, is_speaking={tts.is_speaking()}")
 
     if _busy_lock.locked():
@@ -535,7 +569,7 @@ def _mail_poll_loop():
     while True:
         _time.sleep(60)
         try:
-            resp = requests.get(f"{BRAIN_URL}/gmail/unread", timeout=20)
+            resp = requests.get(f"{BRAIN_URL}/gmail/unread", headers=BRAIN_HEADERS, timeout=20)
             resp.raise_for_status()
             emails = resp.json().get("emails", [])
         except Exception:

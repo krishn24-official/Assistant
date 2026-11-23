@@ -1,6 +1,7 @@
 import os
 import base64
 from email.mime.text import MIMEText
+from google.auth.exceptions import RefreshError
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
@@ -8,25 +9,50 @@ from googleapiclient.discovery import build
 
 SCOPES = ["https://www.googleapis.com/auth/gmail.modify"]
 DIR_PATH = os.path.dirname(os.path.abspath(__file__))
+TOKEN_PATH = os.path.join(DIR_PATH, "token.json")
+CREDENTIALS_PATH = os.path.join(DIR_PATH, "credentials.json")
 
-def get_gmail_service():
+SIGN_IN_HINT = "Gmail is not connected. On the PC, run: python brain/gmail_client.py"
+
+
+class GmailNotConnected(Exception):
+    """No usable login. Raised instead of opening a browser from a server request."""
+
+
+def _save(creds):
+    with open(TOKEN_PATH, "w") as token:
+        token.write(creds.to_json())
+
+
+def get_gmail_service(interactive: bool = False):
+    """Returns a Gmail API client.
+
+    The browser sign-in only ever runs when interactive=True (the one-time
+    command below). Server requests use interactive=False, so a missing or
+    expired login raises GmailNotConnected instead of opening a browser
+    window on every background mail poll."""
     creds = None
-    token_path = os.path.join(DIR_PATH, "token.json")
-    credentials_path = os.path.join(DIR_PATH, "credentials.json")
+    if os.path.exists(TOKEN_PATH):
+        creds = Credentials.from_authorized_user_file(TOKEN_PATH, SCOPES)
 
-    if os.path.exists(token_path):
-        creds = Credentials.from_authorized_user_file(token_path, SCOPES)
-    
-    if not creds or not creds.valid:
-        if creds and creds.expired and creds.refresh_token:
+    if creds and creds.valid:
+        return build("gmail", "v1", credentials=creds)
+
+    if creds and creds.expired and creds.refresh_token:
+        try:
             creds.refresh(Request())
-        else:
-            flow = InstalledAppFlow.from_client_secrets_file(credentials_path, SCOPES)
-            creds = flow.run_local_server(port=0)
-        
-        with open(token_path, "w") as token:
-            token.write(creds.to_json())
-    
+            _save(creds)
+            return build("gmail", "v1", credentials=creds)
+        except RefreshError:
+            if not interactive:
+                raise GmailNotConnected(SIGN_IN_HINT + " (the saved login has expired)")
+
+    if not interactive:
+        raise GmailNotConnected(SIGN_IN_HINT)
+
+    flow = InstalledAppFlow.from_client_secrets_file(CREDENTIALS_PATH, SCOPES)
+    creds = flow.run_local_server(port=0)
+    _save(creds)
     return build("gmail", "v1", credentials=creds)
 
 def list_unread(max_results=15):
@@ -68,3 +94,9 @@ def mark_as_read(message_id: str):
         userId="me", id=message_id,
         body={"removeLabelIds": ["UNREAD"]}
     ).execute()
+
+
+if __name__ == "__main__":
+    # One-time sign-in: opens the browser, saves brain/token.json.
+    get_gmail_service(interactive=True)
+    print("Gmail connected. Saved login to", TOKEN_PATH)

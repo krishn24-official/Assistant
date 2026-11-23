@@ -77,43 +77,58 @@ object AndroidExecutor {
         }
     }
 
+    /**
+     * Never places a call by itself: opens the dialer pre-filled (ACTION_DIAL)
+     * so the user sees who will be called and taps the call button.
+     * Ambiguous names are not guessed - the user is asked to be specific.
+     */
     fun makeCall(context: Context, contact: String): String {
-        val digitsOnly = contact.replace(Regex("[^0-9]"), "")
-        if (digitsOnly.length >= 7) {
-            val intent = Intent(Intent.ACTION_CALL, Uri.parse("tel:$digitsOnly"))
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            return try {
-                context.startActivity(intent)
-                "Calling $contact."
-            } catch (e: SecurityException) {
-                "Permission denied to make calls."
-            }
+        VoiceDecisions.spokenNumber(contact)?.let { number ->
+            return openDialer(context, number, "Opening the dialer for $number. Tap call to confirm.")
         }
-        
-        val projection = arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER)
-        val selection = "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?"
-        val selectionArgs = arrayOf("%$contact%")
-        
-        context.contentResolver.query(
-            ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-            projection,
-            selection,
-            selectionArgs,
-            null
-        )?.use { cursor ->
-            if (cursor.moveToFirst()) {
-                val number = cursor.getString(0)
-                val intent = Intent(Intent.ACTION_CALL, Uri.parse("tel:$number"))
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                return try {
-                    context.startActivity(intent)
-                    "Calling $contact."
-                } catch (e: SecurityException) {
-                    "Permission denied to make calls."
+
+        val candidates = mutableListOf<VoiceDecisions.Contact>()
+        try {
+            context.contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                arrayOf(
+                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                    ContactsContract.CommonDataKinds.Phone.NUMBER
+                ),
+                "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?",
+                arrayOf("%$contact%"),
+                null
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val name = cursor.getString(0) ?: continue
+                    val number = cursor.getString(1) ?: continue
+                    candidates.add(VoiceDecisions.Contact(name, number))
                 }
             }
+        } catch (e: SecurityException) {
+            return "I need permission to read your contacts first."
         }
-        return "Couldn't find a contact matching '$contact'."
+
+        return when (val pick = VoiceDecisions.pickContact(contact, candidates)) {
+            is VoiceDecisions.ContactPick.One ->
+                openDialer(context, pick.contact.number,
+                    "Opening the dialer for ${pick.contact.name}. Tap call to confirm.")
+            is VoiceDecisions.ContactPick.Ambiguous ->
+                "I found ${pick.names.joinToString(" and ")}. Please say the full name."
+            VoiceDecisions.ContactPick.NotFound ->
+                "Couldn't find a contact matching '$contact'."
+        }
+    }
+
+    private fun openDialer(context: Context, number: String, spoken: String): String {
+        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${Uri.encode(number)}"))
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return try {
+            context.startActivity(intent)
+            spoken
+        } catch (e: Exception) {
+            "Couldn't open the dialer."
+        }
     }
 
     fun answerQuestion(question: String, callback: (String) -> Unit) {

@@ -17,6 +17,10 @@ load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 import requests
 
 BRAIN_URL = os.getenv("BRAIN_URL", "http://localhost:8008")
+# Shared secret for the brain API. Required by the brain when ASSISTANT_TOKEN
+# is set in .env; without it the brain only accepts requests from this PC.
+_ASSISTANT_TOKEN = os.getenv("ASSISTANT_TOKEN", "")
+BRAIN_HEADERS = {"X-Assistant-Token": _ASSISTANT_TOKEN} if _ASSISTANT_TOKEN else {}
 
 _last_unread_emails = []
 
@@ -170,7 +174,8 @@ def draft_message(contact: str, intent: str) -> str:
 
 def _draft_message_core(contact: str, intent: str) -> str:
     resp = requests.post(
-        f"{BRAIN_URL}/draft-message", json={"contact": contact, "intent": intent}, timeout=20
+        f"{BRAIN_URL}/draft-message", json={"contact": contact, "intent": intent},
+        headers=BRAIN_HEADERS, timeout=20
     )
     resp.raise_for_status()
     draft = resp.json()["draft"]
@@ -282,7 +287,7 @@ def open_folder(name: str) -> str:
 
 
 def answer_question(question: str) -> str:
-    resp = requests.post(f"{BRAIN_URL}/answer", json={"question": question}, timeout=20)
+    resp = requests.post(f"{BRAIN_URL}/answer", json={"question": question}, headers=BRAIN_HEADERS, timeout=20)
     resp.raise_for_status()
     return resp.json()["answer"]
 
@@ -307,14 +312,29 @@ def play_video(query: str) -> str:
 
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_PREVIEW_WORDS = 40
+
+
+def _spoken_preview(body: str) -> str:
+    """The body as it should be read aloud before an irreversible send."""
+    words = body.split()
+    if len(words) <= _PREVIEW_WORDS:
+        return body.strip()
+    return " ".join(words[:_PREVIEW_WORDS]) + "... and more."
+
 def looks_like_valid_email(addr: str) -> bool:
     return bool(EMAIL_RE.match(addr.strip()))
+
+
+GMAIL_NOT_CONNECTED_SPEECH = "Gmail isn't connected. Sign in once on your PC with: python brain slash gmail client dot py."
 
 
 def check_mail() -> dict | str:
     global _last_unread_emails
     try:
-        resp = requests.get(f"{BRAIN_URL}/gmail/unread", timeout=20)
+        resp = requests.get(f"{BRAIN_URL}/gmail/unread", headers=BRAIN_HEADERS, timeout=20)
+        if resp.status_code == 503:
+            return GMAIL_NOT_CONNECTED_SPEECH
         resp.raise_for_status()
         emails = resp.json().get("emails", [])
         _last_unread_emails = emails
@@ -342,7 +362,7 @@ def send_email_action(to: str, subject: str, body: str) -> dict:
     return {
         "needs_confirmation": True,
         "kind": "send_email",
-        "message": f"Ready to send to {to}, subject: {subject}. Say yes to send or no to cancel.",
+        "message": f"Ready to send to {to}, subject: {subject}. It says: {_spoken_preview(body)} Say yes to send or no to cancel.",
         "to": to,
         "subject": subject,
         "body": body
@@ -351,7 +371,10 @@ def send_email_action(to: str, subject: str, body: str) -> dict:
 
 def _send_email_confirmed(to: str, subject: str, body: str) -> str:
     try:
-        resp = requests.post(f"{BRAIN_URL}/gmail/send", json={"to": to, "subject": subject, "body": body}, timeout=20)
+        resp = requests.post(f"{BRAIN_URL}/gmail/send", json={"to": to, "subject": subject, "body": body},
+                             headers=BRAIN_HEADERS, timeout=20)
+        if resp.status_code == 503:
+            return "Not sent. " + GMAIL_NOT_CONNECTED_SPEECH
         resp.raise_for_status()
         return f"Email sent to {to}."
     except Exception as e:
@@ -364,6 +387,7 @@ def revise_email(to: str, subject: str, body: str, instruction: str, walkthrough
         resp = requests.post(
             f"{BRAIN_URL}/revise-email",
             json={"to": to, "subject": subject, "body": body, "instruction": instruction},
+            headers=BRAIN_HEADERS,
             timeout=20
         )
         resp.raise_for_status()
@@ -402,7 +426,8 @@ def _announce_email(index: int) -> dict:
     msg = f"{position}From {sender_name}: {email['subject']}. {email['snippet'][:100]} Want to reply, or say next?"
     
     try:
-        requests.post(f"{BRAIN_URL}/gmail/mark-read", json={"message_id": email["id"]}, timeout=10)
+        requests.post(f"{BRAIN_URL}/gmail/mark-read", json={"message_id": email["id"]},
+                      headers=BRAIN_HEADERS, timeout=10)
     except Exception:
         pass
         
@@ -425,7 +450,7 @@ def _reply_to_current(index: int, instruction: str) -> dict:
             "original_subject": email["subject"],
             "original_snippet": email["snippet"],
             "instruction": instruction or "write something appropriate"
-        }, timeout=20)
+        }, headers=BRAIN_HEADERS, timeout=20)
         resp.raise_for_status()
         body = resp.json()["body"]
     except Exception as e:
@@ -480,7 +505,7 @@ def _retry_email_address(text: str, pending: dict) -> dict:
     return {
         "needs_confirmation": True,
         "kind": "send_email",
-        "message": f"Ready to send to {cleaned}, subject: {pending['subject']}. Say yes to send or no to cancel.",
+        "message": f"Ready to send to {cleaned}, subject: {pending['subject']}. It says: {_spoken_preview(pending['body'])} Say yes to send or no to cancel.",
         "to": cleaned,
         "subject": pending['subject'],
         "body": pending['body']

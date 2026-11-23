@@ -4,7 +4,10 @@ over HTTP - it's the only place LLM calls happen.
 
 Run: uvicorn main:app --reload --port 8008
 """
-from fastapi import FastAPI, HTTPException
+import hmac
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 import memory
@@ -13,6 +16,29 @@ from config import settings
 from llm_providers import ProviderError, generate_text, parse_intent
 
 app = FastAPI(title="Voice Assistant Brain")
+
+_LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
+
+
+@app.middleware("http")
+async def require_auth(request: Request, call_next):
+    """Every route (including /docs) can send mail or spend LLM quota, so:
+    - token configured  -> require a matching X-Assistant-Token header
+    - no token          -> accept requests from this machine only
+    This holds no matter which --host uvicorn is started with."""
+    token = settings.api_token
+    if token:
+        supplied = request.headers.get("x-assistant-token", "")
+        if not hmac.compare_digest(supplied.encode(), token.encode()):
+            return JSONResponse({"detail": "Missing or wrong X-Assistant-Token."}, status_code=401)
+    else:
+        client_host = request.client.host if request.client else ""
+        if client_host not in _LOOPBACK_HOSTS:
+            return JSONResponse(
+                {"detail": "Remote access is disabled. Set ASSISTANT_TOKEN in .env to allow it."},
+                status_code=403,
+            )
+    return await call_next(request)
 
 
 class IntentRequest(BaseModel):
@@ -128,6 +154,8 @@ def get_unread_emails():
     try:
         emails = gmail_client.list_unread()
         return {"emails": emails}
+    except gmail_client.GmailNotConnected as e:
+        raise HTTPException(status_code=503, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -137,6 +165,8 @@ def send_email(req: SendEmailRequest):
     try:
         gmail_client.send_email(req.to, req.subject, req.body)
         return {"ok": True}
+    except gmail_client.GmailNotConnected as e:
+        raise HTTPException(status_code=503, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -146,6 +176,8 @@ def mark_read(req: MarkReadRequest):
     try:
         gmail_client.mark_as_read(req.message_id)
         return {"ok": True}
+    except gmail_client.GmailNotConnected as e:
+        raise HTTPException(status_code=503, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

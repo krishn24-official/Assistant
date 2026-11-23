@@ -366,8 +366,8 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
                 val text = matches?.firstOrNull()?.lowercase(Locale.US) ?: ""
                 Log.d("WakeWordService", "Call decision heard: $text")
 
-                when {
-                    text.contains("answer") || text.contains("accept") || text.contains("yes") -> {
+                when (VoiceDecisions.classifyCallDecision(text)) {
+                    VoiceDecisions.CallDecision.ANSWER -> {
                         Log.d("WakeWordService", "Action: Answering call...")
                         val telecomManager = getSystemService(Context.TELECOM_SERVICE) as TelecomManager
                         if (ActivityCompat.checkSelfPermission(this@WakeWordService, Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED) {
@@ -380,7 +380,7 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
                             }
                         }
                     }
-                    text.contains("decline") || text.contains("reject") || text.contains("no") -> {
+                    VoiceDecisions.CallDecision.DECLINE -> {
                         Log.d("WakeWordService", "Action: Declining call...")
                         val telecomManager = getSystemService(Context.TELECOM_SERVICE) as TelecomManager
                         if (ActivityCompat.checkSelfPermission(this@WakeWordService, Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED) {
@@ -393,7 +393,7 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
                             }
                         }
                     }
-                    else -> {
+                    VoiceDecisions.CallDecision.UNCLEAR -> {
                         Log.d("WakeWordService", "Call decision unclear - letting call ring normally")
                     }
                 }

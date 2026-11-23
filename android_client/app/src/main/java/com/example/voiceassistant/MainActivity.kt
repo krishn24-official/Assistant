@@ -312,7 +312,6 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             android.Manifest.permission.READ_PHONE_STATE,
             android.Manifest.permission.READ_CONTACTS,
             android.Manifest.permission.RECORD_AUDIO,
-            android.Manifest.permission.CALL_PHONE,
             android.Manifest.permission.ANSWER_PHONE_CALLS
         ).toMutableList()
         
