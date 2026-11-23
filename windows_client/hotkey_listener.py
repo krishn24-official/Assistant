@@ -313,6 +313,8 @@ def _show_email_panel(result) -> bool:
 
 def _email_prompt(result) -> str:
     """Short spoken prompt used when the draft is visible on screen."""
+    if not looks_like_valid_email(result.get("to", "")):
+        return "That address doesn't look right. Fix it on screen, or say the correct address."
     if result.get("revised"):
         return "Updated. Say send, or tell me what to change."
     if result.get("walkthrough_index") is not None:
@@ -351,8 +353,27 @@ def _finish_email_draft(send: bool, draft_id=None) -> bool:
     return True
 
 
+def _address_retry_as_draft(result):
+    """With the panel available, a bad address keeps the draft on screen (address in red,
+    Send disabled) instead of switching to a voice-only "say it again" loop."""
+    pending = result.get("pending") or {}
+    draft = {
+        "needs_confirmation": True, "kind": "send_email",
+        "to": result.get("to", ""), "subject": pending.get("subject", ""), "body": pending.get("body", ""),
+        "message": result["message"],
+        "revised": result.get("revised", False), "changed": result.get("changed", set()),
+    }
+    if pending.get("walkthrough_index") is not None:
+        draft["walkthrough_index"] = pending["walkthrough_index"]
+    return draft
+
+
 def _handle_result(result):
     global _pending_clarification, _pending_confirmation
+    if (isinstance(result, dict) and result.get("needs_clarification")
+            and result.get("action") == "email_address_retry" and _get_panel()):
+        result = _address_retry_as_draft(result)
+
     if isinstance(result, dict) and result.get("needs_clarification"):
         _pending_clarification = {
             "timestamp": time.time(),
@@ -555,21 +576,29 @@ def _process_audio(audio: np.ndarray, t_record: float):
         elif kind == "send_email":
             t0_exec = time.time()
             old = _pending_confirmation
-            # Revise what is currently in the draft (including any edits typed in the panel).
-            result = executor.revise_email(
-                old["to"], old["subject"], old["body"], text,
-                walkthrough_index=old.get("walkthrough_index")
-            )
+            address = executor.spoken_email(text)
+            if looks_like_valid_email(address):
+                # The whole reply is an email address ("john dot doe at gmail dot com"):
+                # set it directly - no LLM round trip that could mangle it.
+                result = dict(old, to=address, needs_confirmation=True)
+            else:
+                # Revise what is currently in the draft (including any edits typed in the panel).
+                result = executor.revise_email(
+                    old["to"], old["subject"], old["body"], text,
+                    walkthrough_index=old.get("walkthrough_index")
+                )
             print(f"[timing] execute (edit): {time.time() - t0_exec:.2f}s")
             if isinstance(result, dict) and result.get("needs_confirmation"):
                 result["revised"] = True
                 result["changed"] = {f for f in ("to", "subject", "body") if result.get(f) != old.get(f)}
                 _handle_result(result)              # replaces the draft and refreshes the panel
             elif isinstance(result, dict):
-                # The revision produced a bad address: switch to asking for it.
+                # The revision produced a bad address. With the panel it stays on screen
+                # (red, Send disabled); without it, fall back to asking by voice.
+                result["revised"] = True
+                result["changed"] = {"to"}
                 with _pending_lock:
                     _pending_confirmation = None
-                _close_panel("Waiting for the correct address...", ok=False, delay_ms=1500)
                 _handle_result(result)
             else:
                 # Revision failed (e.g. brain unreachable): keep the draft as it was.

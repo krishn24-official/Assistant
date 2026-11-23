@@ -373,6 +373,7 @@ def send_email_action(to: str, subject: str = "", body: str = "", **_ignored) ->
             "needs_clarification": True,
             "action": "email_address_retry",
             "message": f"That address doesn't look right: {to}. Can you say the email address again, clearly?",
+            "to": to,
             "pending": {"subject": subject, "body": body}
         }
     return {
@@ -418,6 +419,7 @@ def revise_email(to: str, subject: str, body: str, instruction: str, walkthrough
                 "needs_clarification": True,
                 "action": "email_address_retry",
                 "message": f"That address doesn't look right: {new_to}. Can you say the email address again, clearly?",
+                "to": new_to,
                 "pending": {"subject": new_subject, "body": new_body, "walkthrough_index": walkthrough_index}
             }
 
@@ -509,13 +511,35 @@ DISPATCH = {
     "no_action": lambda p: f"Didn't catch a clear command ({p.get('reason', 'unclear')}).",
 }
 
+def spoken_email(text: str) -> str:
+    """Turn a spoken/transcribed address into text form:
+    'J-O-H-N 42 at gmail dot com.' -> 'john42@gmail.com'.
+    Returns "" if the text is a sentence rather than just an address
+    ("send it to john at gmail dot com" must not become 'sendittojohn@gmail.com').
+    Result may still be invalid - check with looks_like_valid_email()."""
+    t = text.lower().strip().rstrip(".!?,")
+    t = re.sub(r"\s+at\s+", "@", t)
+    t = re.sub(r"\s+dot\s+", ".", t)
+    t = re.sub(r"(?<=\w)-(?=\w)", "", t)       # spelled letters: j-o-h-n -> john
+    local = t.split("@", 1)[0]
+    if any(word in _SENTENCE_WORDS for word in re.findall(r"[a-z']+", local)):
+        return ""
+    return t.replace(" ", "")
+
+
+# Words that show an utterance is an instruction, not a bare spoken address.
+_SENTENCE_WORDS = {"send", "it", "to", "change", "recipient", "address", "email", "the", "is", "should",
+                   "be", "make", "set", "use", "please", "instead", "mail", "reply", "and", "of", "for"}
+
+
 def _retry_email_address(text: str, pending: dict) -> dict:
-    cleaned = text.lower().replace(" at ", "@").replace(" dot ", ".").replace(" ", "")
+    cleaned = spoken_email(text)
     if not looks_like_valid_email(cleaned):
         return {
             "needs_clarification": True,
             "action": "email_address_retry",
             "message": f"That address doesn't look right: {cleaned}. Can you say the email address again, clearly?",
+            "to": cleaned,
             "pending": pending
         }
     return {
