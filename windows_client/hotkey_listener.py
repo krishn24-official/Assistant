@@ -32,6 +32,7 @@ import re
 import executor
 from executor import execute, RESOLVE_CLARIFICATION, BRAIN_HEADERS, looks_like_valid_email
 from confirmation import classify_confirmation
+import stt_config
 from tts import speak
 import tts
 
@@ -42,12 +43,25 @@ SAMPLE_RATE = 16000
 stt_model = None
 oww_model = None
 _global_stream = None
+STT = stt_config.from_env()
+
+
+def _load_contact_names():
+    """Contact names from the brain, to help Whisper spell them right. Best effort."""
+    try:
+        resp = requests.get(f"{BRAIN_URL}/contacts", headers=BRAIN_HEADERS, timeout=30)
+        return resp.json().get("names", []) if resp.status_code == 200 else []
+    except Exception:
+        return []
 
 def _init_models_and_stream():
     global stt_model, oww_model, _global_stream
     
-    print("Loading speech-to-text model (first run downloads it, one-time)...")
-    stt_model = WhisperModel("small.en", device="cpu", compute_type="int8")
+    print(f"Loading speech-to-text model {STT.label} (first run downloads it, one-time)...")
+    stt_model = WhisperModel(STT.model, device="cpu", compute_type="int8")
+    if STT.hints:
+        STT.hint_words = _load_contact_names()
+        print(f"[stt] hint words: {len(STT.hint_words)} contact names + app names")
 
     print("Checking/Downloading wake-word model...")
     openwakeword.utils.download_models()
@@ -209,7 +223,7 @@ def transcribe(audio: np.ndarray) -> str:
         wf.writeframes(audio.tobytes())
     buf.seek(0)
 
-    segments, _ = stt_model.transcribe(buf, language="en")
+    segments, _ = stt_model.transcribe(buf, **STT.transcribe_kwargs())
     return " ".join(seg.text for seg in segments).strip()
 
 
