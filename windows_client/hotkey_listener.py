@@ -566,7 +566,13 @@ def _process_audio(audio: np.ndarray, t_record: float):
         return
 
     print(f"Heard: {text}")
+    handle_text(text)
 
+
+def handle_text(text: str):
+    """Everything after speech recognition: a pending question, the open email draft,
+    or a new command. Used by voice input and by the typing mode (--type)."""
+    global _pending_confirmation, _pending_clarification
     if _pending_clarification and (time.time() - _pending_clarification["timestamp"] < 30.0):
         clar = _pending_clarification
         _pending_clarification = None
@@ -826,11 +832,48 @@ def _mail_poll_loop():
                 tts.speak(msg)
 
 
+def typing_loop(read=input) -> None:
+    """Type commands instead of speaking them: no microphone, no hotkey, no Whisper.
+    Everything after speech recognition (brain, email card, speech output) is the same."""
+    print("Typing mode: type a command and press Enter, exactly as you would say it. "
+          "Type 'quit' to exit.")
+    while True:
+        try:
+            text = read("You: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            break
+        if text.lower() in ("quit", "exit"):
+            break
+        if not text:
+            continue
+        with _busy_lock:                     # same lock as voice commands and the panel buttons
+            try:
+                handle_text(text)
+            except Exception:
+                traceback.print_exc()
+
+
 def main():
+    import argparse
+    ap = argparse.ArgumentParser(description="Voice assistant (Windows client)")
+    ap.add_argument("--type", action="store_true",
+                    help="type commands instead of speaking (no microphone or hotkey needed)")
+    ap.add_argument("--mute", action="store_true", help="print replies instead of speaking them")
+    args = ap.parse_args()
+
+    global speak
+    if args.mute:
+        speak = tts.speak = lambda msg: None     # replies are still printed by _say
     tts.warm_up()                    # create the voice while the models load
+
+    if args.type:
+        typing_loop()
+        return
+
     _init_models_and_stream()
     threading.Thread(target=_mail_poll_loop, daemon=True).start()
-    print(f"Ready. Hold {HOTKEY} and speak a command. Ctrl+C to quit.")
+    print(f"Ready. Hold {HOTKEY} and speak a command, or say 'Hey Jarvis'. Ctrl+C to quit.")
+    print("(Change the key with ASSISTANT_HOTKEY in .env, e.g. ASSISTANT_HOTKEY=ctrl+shift+j)")
     keyboard.add_hotkey(HOTKEY, handle_command, suppress=False, trigger_on_release=False)
     keyboard.wait()
 
