@@ -851,6 +851,7 @@ def _mail_poll_loop():
 
 
 def main():
+    tts.warm_up()                    # create the voice while the models load
     _init_models_and_stream()
     threading.Thread(target=_mail_poll_loop, daemon=True).start()
     print(f"Ready. Hold {HOTKEY} and speak a command. Ctrl+C to quit.")
