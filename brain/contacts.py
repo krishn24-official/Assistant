@@ -29,19 +29,27 @@ def _norm(text: str) -> str:
 def load(refresh: bool = False) -> Dict:
     """{"self": address, "contacts": [...], "updated": epoch}. Rebuilt from Gmail
     when missing, older than a day, or refresh=True. Raises GmailNotConnected."""
-    manual = []
+    manual, cached = [], None
     if os.path.exists(CACHE_PATH):
-        with open(CACHE_PATH, encoding="utf-8") as f:
-            data = json.load(f)
-        if not refresh and time.time() - data.get("updated", 0) < MAX_AGE_S:
-            return data
+        try:
+            with open(CACHE_PATH, encoding="utf-8") as f:
+                cached = json.load(f)
+        except ValueError:
+            cached = None                     # damaged file: rebuild it
+        if cached and not refresh and time.time() - cached.get("updated", 0) < MAX_AGE_S:
+            return cached
         # Entries the user added by hand ("manual": true) survive every rebuild.
-        manual = [c for c in data.get("contacts", []) if c.get("manual")]
-    data = {
-        "self": gmail_client.get_profile_email(),
-        "contacts": manual + gmail_client.list_sent_recipients(),
-        "updated": time.time(),
-    }
+        manual = [c for c in (cached or {}).get("contacts", []) if c.get("manual")]
+    try:
+        data = {
+            "self": gmail_client.get_profile_email(),
+            "contacts": manual + gmail_client.list_sent_recipients(),
+            "updated": time.time(),
+        }
+    except Exception:
+        if cached:
+            return cached                     # Gmail unavailable: an old list beats no list
+        raise
     with open(CACHE_PATH, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=1)
     return data

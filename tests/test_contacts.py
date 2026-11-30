@@ -112,6 +112,24 @@ def test_cache_is_reused_and_manual_entries_survive_refresh(tmp_path):
     assert any(c["email"] == "dentist@clinic.com" for c in data["contacts"])
 
 
+def test_old_cache_used_when_gmail_is_disconnected(tmp_path):
+    """Found in a status check: a week-old cache + expired Gmail login = no contact lookup at all."""
+    import json
+    path = tmp_path / "contacts.json"
+    path.write_text(json.dumps(dict(DATA, updated=0)))          # very old
+    with mock.patch.object(contacts, "CACHE_PATH", str(path)), \
+         mock.patch.object(gmail_client, "get_profile_email", side_effect=gmail_client.GmailNotConnected("x")):
+        data = contacts.load()
+    assert contacts.resolve("priya", data)[0]["email"] == "priya.sharma@gmail.com"
+
+
+def test_no_cache_and_no_gmail_still_reports_not_connected(tmp_path):
+    with mock.patch.object(contacts, "CACHE_PATH", str(tmp_path / "none.json")), \
+         mock.patch.object(gmail_client, "get_profile_email", side_effect=gmail_client.GmailNotConnected("x")):
+        with pytest.raises(gmail_client.GmailNotConnected):
+            contacts.load()
+
+
 # ---- API ----------------------------------------------------------------------------
 
 @pytest.fixture()

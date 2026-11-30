@@ -20,8 +20,11 @@ class GmailNotConnected(Exception):
 
 
 def _save(creds):
-    with open(TOKEN_PATH, "w") as token:
+    # Write to a temp file and swap it in, so an interruption can't leave an empty token.json.
+    tmp = TOKEN_PATH + ".tmp"
+    with open(tmp, "w") as token:
         token.write(creds.to_json())
+    os.replace(tmp, TOKEN_PATH)
 
 
 def get_gmail_service(interactive: bool = False):
@@ -33,7 +36,13 @@ def get_gmail_service(interactive: bool = False):
     window on every background mail poll."""
     creds = None
     if os.path.exists(TOKEN_PATH):
-        creds = Credentials.from_authorized_user_file(TOKEN_PATH, SCOPES)
+        try:
+            creds = Credentials.from_authorized_user_file(TOKEN_PATH, SCOPES)
+        except (ValueError, KeyError):
+            # Empty or corrupted token.json (JSONDecodeError is a ValueError): treat as signed out.
+            creds = None
+            if not interactive:
+                raise GmailNotConnected(SIGN_IN_HINT + " (the saved login file is empty or damaged)")
 
     if creds and creds.valid:
         return build("gmail", "v1", credentials=creds)

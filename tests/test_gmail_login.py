@@ -46,6 +46,28 @@ def test_expired_login_returns_503_without_opening_browser(local_client, no_brow
     no_browser.assert_not_called()
 
 
+@pytest.mark.parametrize("content", ["", "not json", "{}"])
+def test_empty_or_damaged_token_returns_503_not_500(local_client, no_browser, tmp_path, content):
+    """Found in a status check: an empty token.json crashed every Gmail call with a JSON error."""
+    token = tmp_path / "token.json"
+    token.write_text(content)
+    with mock.patch.object(gmail_client, "TOKEN_PATH", str(token)):
+        r = local_client.get("/gmail/unread")
+    assert r.status_code == 503
+    assert "python brain/gmail_client.py" in r.json()["detail"]
+    no_browser.assert_not_called()
+
+
+def test_token_written_atomically(tmp_path):
+    token = tmp_path / "token.json"
+    creds = mock.Mock()
+    creds.to_json.return_value = '{"refresh_token": "x"}'
+    with mock.patch.object(gmail_client, "TOKEN_PATH", str(token)):
+        gmail_client._save(creds)
+    assert token.read_text() == '{"refresh_token": "x"}'
+    assert not (tmp_path / "token.json.tmp").exists()
+
+
 def test_interactive_sign_in_does_open_browser(no_browser, tmp_path):
     no_browser.return_value.run_local_server.return_value.to_json.return_value = "{}"
     with mock.patch.object(gmail_client, "TOKEN_PATH", str(tmp_path / "token.json")), \
