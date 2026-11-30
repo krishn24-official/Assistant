@@ -8,6 +8,8 @@ brain/token.json
 # Personal data built locally - never commit
 brain/contacts.json
 voice_samples/
+# Downloaded models and runtimes (large; fetched by tools, never committed)
+local_models/
 
 # Android Client
 android_client/*.iml

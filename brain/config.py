@@ -17,6 +17,13 @@ from pathlib import Path
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
 
+def _provider_order() -> List[str]:
+    order = [p.strip() for p in os.getenv("LLM_PROVIDER_ORDER", "groq,gemini,mistral").split(",") if p.strip()]
+    if "local" not in order:
+        order.append("local")
+    return order
+
+
 @dataclass
 class Settings:
     groq_api_key: str = os.getenv("GROQ_API_KEY", "")
@@ -26,12 +33,13 @@ class Settings:
     youtube_api_key: str = os.getenv("YOUTUBE_API_KEY", "")
 
     # Order to try providers in. First one with a key + no error wins.
-    # Reorder in .env via LLM_PROVIDER_ORDER="gemini,groq,mistral,anthropic" if you want.
-    provider_order: List[str] = field(
-        default_factory=lambda: os.getenv(
-            "LLM_PROVIDER_ORDER", "gemini,groq,mistral,anthropic"
-        ).split(",")
-    )
+    # Reorder in .env via LLM_PROVIDER_ORDER="groq,gemini,mistral". The offline "local"
+    # model (llama.cpp, see tools/local_llm.py) is always tried last unless listed explicitly.
+    provider_order: List[str] = field(default_factory=lambda: _provider_order())
+
+    # Local model served by llama.cpp's llama-server (OpenAI-compatible API).
+    local_llm_url: str = os.getenv("LOCAL_LLM_URL", "http://127.0.0.1:8090/v1/chat/completions")
+    local_llm_timeout: float = float(os.getenv("LOCAL_LLM_TIMEOUT", "60"))
 
     groq_model: str = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
     mistral_model: str = os.getenv("MISTRAL_MODEL", "mistral-large-latest")

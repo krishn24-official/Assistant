@@ -41,22 +41,6 @@ TOOLS_OPENAI_FORMAT: List[Dict[str, Any]] = [
     {
         "type": "function",
         "function": {
-            "name": "draft_email",
-            "description": "Draft (not send) an email in the user's default mail client.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "to": {"type": "string", "description": "recipient email or contact name"},
-                    "subject": {"type": "string"},
-                    "body": {"type": "string"},
-                },
-                "required": ["to", "subject", "body"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
             "name": "draft_message",
             "description": (
                 "Draft a chat/SMS/WhatsApp-style message to a contact, written in "

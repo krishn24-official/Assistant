@@ -32,6 +32,7 @@ import re
 import executor
 from executor import execute, RESOLVE_CLARIFICATION, BRAIN_HEADERS, looks_like_valid_email
 from confirmation import classify_confirmation
+import dialog_context
 import stt_config
 from tts import speak
 import tts
@@ -440,33 +441,8 @@ def _handle_email_reply(text: str) -> bool:
     return True
 
 
-# Sent with each utterance while a draft is open, so the brain can tell edits
-# ("right from Naruto" = write "from Naruto") from new commands ("open chrome").
-_DRAFT_GUIDE = (
-    "While this draft is open, assume the user is most likely talking about it. Speech recognition "
-    "often mishears 'write' as 'right' and names as similar words, so short or garbled phrases about "
-    "wording, names or sign-offs ('right from X', 'in place of your name put X') are edits: call "
-    "edit_draft. Only treat it as a new command if it clearly is one (open an app, play something, "
-    "search, a question)."
-)
-_MAX_CONTEXT_BODY = 1500
-
-
-def _clarification_context(clar) -> str:
-    return (f'The assistant just asked the user: "{clar.get("question", "")}" '
-            f'(about {clar.get("action")}, contact: {clar.get("contact") or "unknown"}). '
-            f"If the user's reply answers that question, call {clar.get('action')} with the same "
-            "contact and the user's words. If the reply is clearly a different command "
-            "(open, close, play, search, a question...), handle that command instead.")
-
-
-def _draft_context(draft) -> str:
-    """The draft as currently shown (including anything typed in the panel)."""
-    body = draft.get("body", "")
-    if len(body) > _MAX_CONTEXT_BODY:
-        body = body[:_MAX_CONTEXT_BODY] + " ..."
-    return (f"An email draft is open on the user's screen:\nTo: {draft.get('to', '')}\n"
-            f"Subject: {draft.get('subject', '')}\nBody:\n{body}\n{_DRAFT_GUIDE}")
+_clarification_context = dialog_context.clarification_context
+_draft_context = dialog_context.draft_context
 
 
 def _apply_draft_edit(old, params: dict) -> None:
