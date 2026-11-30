@@ -543,6 +543,7 @@ DISPATCH = {
     "check_mail": lambda p: check_mail(),
     "send_email": lambda p: send_email_action(**p),
     "no_action": lambda p: f"Didn't catch a clear command ({p.get('reason', 'unclear')}).",
+    "cannot_do": lambda p: p.get("message") or "Sorry, I can't do that on this computer yet.",
 }
 
 def spoken_email(text: str) -> str:

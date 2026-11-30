@@ -60,7 +60,8 @@ TOOLS_OPENAI_FORMAT: List[Dict[str, Any]] = [
             "name": "draft_message",
             "description": (
                 "Draft a chat/SMS/WhatsApp-style message to a contact, written in "
-                "that user's own texting style using their past messages as reference."
+                "that user's own texting style using their past messages as reference. "
+                "Only when the user wants to send a written message - never for phone calls."
             ),
             "parameters": {
                 "type": "object",
@@ -101,6 +102,27 @@ TOOLS_OPENAI_FORMAT: List[Dict[str, Any]] = [
                     "reason": {"type": "string"}
                 },
                 "required": ["reason"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "cannot_do",
+            "description": (
+                "Use when the request is clear but this assistant cannot do it on this computer yet - "
+                "e.g. phone calls (only in the phone app), stopping or controlling music, closing apps, "
+                "typing text into apps. Do not substitute a different action."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "message": {
+                        "type": "string",
+                        "description": "one short, friendly sentence telling the user this isn't available yet",
+                    }
+                },
+                "required": ["message"],
             },
         },
     },

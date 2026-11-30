@@ -452,6 +452,14 @@ _DRAFT_GUIDE = (
 _MAX_CONTEXT_BODY = 1500
 
 
+def _clarification_context(clar) -> str:
+    return (f'The assistant just asked the user: "{clar.get("question", "")}" '
+            f'(about {clar.get("action")}, contact: {clar.get("contact") or "unknown"}). '
+            f"If the user's reply answers that question, call {clar.get('action')} with the same "
+            "contact and the user's words. If the reply is clearly a different command "
+            "(open, close, play, search, a question...), handle that command instead.")
+
+
 def _draft_context(draft) -> str:
     """The draft as currently shown (including anything typed in the panel)."""
     body = draft.get("body", "")
@@ -513,7 +521,8 @@ def _handle_result(result):
             "timestamp": time.time(),
             "action": result["action"],
             "contact": result.get("contact"),
-            "pending": result.get("pending")
+            "pending": result.get("pending"),
+            "question": result.get("message", ""),
         }
         msg = result["message"]
         print(msg)
@@ -583,22 +592,29 @@ def _process_audio(audio: np.ndarray, t_record: float):
     print(f"Heard: {text}")
 
     if _pending_clarification and (time.time() - _pending_clarification["timestamp"] < 30.0):
-        t0_exec = time.time()
-        resolver = RESOLVE_CLARIFICATION.get(_pending_clarification["action"])
-        if resolver:
-            if _pending_clarification["action"] == "email_address_retry":
-                result = resolver(text, _pending_clarification.get("pending"))
-            else:
-                result = resolver(_pending_clarification.get("contact"), text)
-        else:
-            intent = {"action": _pending_clarification["action"], "params": {"contact": _pending_clarification["contact"], "intent": text}}
-            result = execute(intent)
+        clar = _pending_clarification
         _pending_clarification = None
-        t_exec = time.time()
-        print(f"[timing] execute (clarified): {t_exec - t0_exec:.2f}s")
-        
-        print(f"[debug] clarification resolver returned: {result}")
-        _handle_result(result)
+        if clar["action"] == "email_address_retry":
+            result = RESOLVE_CLARIFICATION["email_address_retry"](text, clar.get("pending"))
+            _handle_result(result)
+            return
+        # Any other question (e.g. "What would you like to say to Rahul?"): let the brain decide
+        # whether the reply answers it or is a new command. Found in a status check: "close chrome"
+        # said after that question was drafted as the message and copied to the clipboard.
+        intent = _ask_brain(text, context=_clarification_context(clar))
+        if intent is None:
+            return
+        params = intent.get("params") or {}
+        if intent.get("action") == clar["action"] == "draft_message":
+            try:
+                result = executor._draft_message_core(params.get("contact") or clar.get("contact"),
+                                                      params.get("intent") or text)
+            except Exception as e:
+                result = f"Sorry, I couldn't draft that message: {e}"
+            _handle_result(result)
+        else:
+            print("[debug] reply to the question was a separate command")
+            _run_intent(intent)
         return
     elif _pending_clarification:
         print("[debug] _pending_clarification EXPIRED, clearing it.")
