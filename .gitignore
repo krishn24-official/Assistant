@@ -6,6 +6,7 @@ __pycache__/
 brain/credentials.json
 brain/token.json
 # Personal data built locally - never commit
+brain/assistant_memory.db
 brain/contacts.json
 voice_samples/
 # Downloaded models and runtimes (large; fetched by tools, never committed)

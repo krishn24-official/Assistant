@@ -195,19 +195,50 @@ def set_reminder(when: str, label: str) -> str:
     return f"Reminder noted: {label} ({when}). (Reminder execution not wired up yet.)"
 
 
-def create_folder(name: str, location: str = "desktop") -> str:
+# Characters Windows forbids in names, plus control characters; and device names
+# Windows reserves (a folder called "con" or "nul" can't be created or removed normally).
+_BAD_NAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_RESERVED_NAMES = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)),
+                   *(f"lpt{i}" for i in range(1, 10))}
+_MAX_NAME_LEN = 100
+
+
+def safe_folder_name(name: str):
+    """A plain folder name, or None. The name comes from the AI, so it must not be able
+    to point anywhere else: no separators, '..', drive letters (':') or absolute paths."""
+    n = (name or "").strip().rstrip(". ")         # Windows drops trailing dots/spaces anyway
+    if not n or n in (".", "..") or len(n) > _MAX_NAME_LEN or _BAD_NAME_CHARS.search(n):
+        return None
+    if n.split(".")[0].strip().lower() in _RESERVED_NAMES:
+        return None
+    return n
+
+
+def create_folder(name: str, location: str = "desktop", **_ignored) -> str:
     base_map = {
         "desktop": os.path.join(os.path.expanduser("~"), "Desktop"),
         "documents": os.path.join(os.path.expanduser("~"), "Documents"),
         "downloads": os.path.join(os.path.expanduser("~"), "Downloads"),
     }
-    base = base_map.get(location.lower().strip(), base_map["desktop"])
-    path = os.path.join(base, name)
+    where = (location or "desktop").lower().strip()
+    base = base_map.get(where, base_map["desktop"])
+    where = where if where in base_map else "desktop"
+
+    clean = safe_folder_name(name)
+    if clean is None:
+        return (f"I can't create a folder called '{name}'. Use a plain name without "
+                "slashes, dots at the start, or symbols like : * ? < > |.")
+    path = os.path.join(base, clean)
+    # Belt and braces: the folder must end up directly inside the chosen base folder.
+    if os.path.dirname(os.path.abspath(path)) != os.path.abspath(base):
+        return f"I can't create a folder called '{name}'."
     try:
         os.makedirs(path, exist_ok=False)
-        return f"Created folder '{name}' in {location}."
+        return f"Created folder '{clean}' in {where}."
     except FileExistsError:
-        return f"A folder named '{name}' already exists there."
+        return f"A folder named '{clean}' already exists there."
+    except OSError as e:
+        return f"I couldn't create that folder ({e.strerror or 'error'})."
 
 
 def _search_filesystem(query: str, only_dirs: bool = False, max_results: int = 5, max_depth: int = 4):

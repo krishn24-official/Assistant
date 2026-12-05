@@ -699,6 +699,11 @@ def _ask_brain(text: str, context: str = None):
         t0_brain = time.time()
         resp = requests.post(f"{BRAIN_URL}/intent", json={"text": text, "context": context},
                              headers=BRAIN_HEADERS, timeout=25)
+        if resp.status_code == 502:
+            # The brain is fine, but no AI provider answered (and the local model isn't running).
+            print("Brain: all AI providers failed (see the brain's console)")
+            speak("Sorry, the AI service is unavailable right now.")
+            return None
         resp.raise_for_status()
         intent = resp.json()
         print(f"[timing] brain API: {time.time() - t0_brain:.2f}s")

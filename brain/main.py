@@ -5,6 +5,7 @@ over HTTP - it's the only place LLM calls happen.
 Run: uvicorn main:app --reload --port 8008
 """
 import hmac
+import logging
 from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Request
@@ -18,6 +19,27 @@ from config import settings
 from llm_providers import ProviderError, generate_text, parse_intent
 
 app = FastAPI(title="Voice Assistant Brain")
+log = logging.getLogger("brain")
+
+# Clients get a fixed message; the details (provider responses, which can contain
+# account IDs, and exception text, which can contain file paths) stay in this console.
+AI_UNAVAILABLE = "The AI service is unavailable right now. Please try again."
+GMAIL_FAILED = "The Gmail request failed. The details are in the brain's console."
+
+
+def _ai_unavailable(e: Exception) -> HTTPException:
+    log.warning("All AI providers failed: %s", e)
+    return HTTPException(status_code=502, detail=AI_UNAVAILABLE)
+
+
+def _gmail_failed(e: Exception) -> HTTPException:
+    log.error("Gmail request failed", exc_info=e)
+    return HTTPException(status_code=500, detail=GMAIL_FAILED)
+
+
+def _gmail_not_connected(e: Exception) -> HTTPException:
+    # Our own sign-in instructions (gmail_client.SIGN_IN_HINT): safe to show.
+    return HTTPException(status_code=503, detail=str(e))
 
 _LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
 
@@ -59,7 +81,7 @@ def get_contacts(refresh: bool = False):
     try:
         data = contacts.load(refresh=refresh)
     except gmail_client.GmailNotConnected as e:
-        raise HTTPException(status_code=503, detail=str(e))
+        raise _gmail_not_connected(e)
     return {"count": len(data["contacts"]), "updated": data["updated"], "names": contacts.hint_names(data)}
 
 
@@ -68,7 +90,7 @@ def resolve_contact(req: ResolveContactRequest):
     try:
         data = contacts.load()
     except gmail_client.GmailNotConnected as e:
-        raise HTTPException(status_code=503, detail=str(e))
+        raise _gmail_not_connected(e)
     return {"matches": contacts.resolve(req.name, data)}
 
 
@@ -115,7 +137,7 @@ def get_intent(req: IntentRequest):
     try:
         return parse_intent(req.text, extra_context=req.context)
     except ProviderError as e:
-        raise HTTPException(status_code=502, detail=str(e))
+        raise _ai_unavailable(e)
 
 
 @app.post("/remember")
@@ -157,7 +179,7 @@ def draft_message(req: DraftMessageRequest):
     try:
         draft = generate_text(system_prompt, f"Write a message that: {req.intent}")
     except ProviderError as e:
-        raise HTTPException(status_code=502, detail=str(e))
+        raise _ai_unavailable(e)
 
     return {"contact": req.contact, "draft": draft.strip(), "used_examples": len(examples)}
 
@@ -169,7 +191,7 @@ def answer_question(req: AnswerRequest):
         answer = generate_text(system_prompt, req.question)
         return {"answer": answer}
     except ProviderError as e:
-        raise HTTPException(status_code=502, detail=str(e))
+        raise _ai_unavailable(e)
 
 
 @app.get("/health")
@@ -183,9 +205,9 @@ def get_unread_emails():
         emails = gmail_client.list_unread()
         return {"emails": emails}
     except gmail_client.GmailNotConnected as e:
-        raise HTTPException(status_code=503, detail=str(e))
+        raise _gmail_not_connected(e)
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise _gmail_failed(e)
 
 
 @app.post("/gmail/send")
@@ -194,9 +216,9 @@ def send_email(req: SendEmailRequest):
         gmail_client.send_email(req.to, req.subject, req.body)
         return {"ok": True}
     except gmail_client.GmailNotConnected as e:
-        raise HTTPException(status_code=503, detail=str(e))
+        raise _gmail_not_connected(e)
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise _gmail_failed(e)
 
 
 @app.post("/gmail/mark-read")
@@ -205,9 +227,9 @@ def mark_read(req: MarkReadRequest):
         gmail_client.mark_as_read(req.message_id)
         return {"ok": True}
     except gmail_client.GmailNotConnected as e:
-        raise HTTPException(status_code=503, detail=str(e))
+        raise _gmail_not_connected(e)
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise _gmail_failed(e)
 
 
 @app.post("/generate-reply")
@@ -226,7 +248,7 @@ def generate_reply(req: GenerateReplyRequest):
         return {"body": draft}
     except ProviderError as e:
         from fastapi import HTTPException
-        raise HTTPException(status_code=502, detail=str(e))
+        raise _ai_unavailable(e)
 
 
 @app.post("/revise-email")
@@ -259,4 +281,4 @@ def revise_email(req: ReviseEmailRequest):
             
         return {"to": to_address, "subject": subject, "body": body}
     except ProviderError as e:
-        raise HTTPException(status_code=502, detail=str(e))
+        raise _ai_unavailable(e)

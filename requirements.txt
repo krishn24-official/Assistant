@@ -1,20 +1,23 @@
-# --- shared / brain ---
-fastapi==0.115.0
-uvicorn[standard]==0.30.6
+# Versions pinned to the set the test suite runs against (python -m pytest tests).
+# Upgrade deliberately: change a pin, reinstall, re-run the tests.
+
+# --- brain (FastAPI service) ---
+fastapi==0.143.0
+starlette>=0.40.0          # CVE-2024-47874 (multipart DoS) is fixed from 0.40.0; fastapi pulls a newer one
+uvicorn[standard]==0.32.1
+pydantic==2.14.1
 requests>=2.33.0,<3.0.0
 python-dotenv==1.0.1
-pydantic==2.9.2
+google-auth-oauthlib==1.2.1
+google-api-python-client==2.149.0
 
 # --- windows client ---
 keyboard==0.13.5
 sounddevice==0.5.0
 numpy==2.1.1
 faster-whisper==1.2.1
-pyttsx3==2.90
+pyttsx3==2.90              # fallback only; speech normally uses Windows SAPI via pywin32
 pyperclip==1.9.0
 pywin32>=307
-pyautogui==0.9.54
-google-auth-oauthlib==1.2.1
-google-api-python-client==2.149.0
 openwakeword==0.6.0
 onnxruntime>=1.20.0
