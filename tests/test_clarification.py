@@ -48,9 +48,17 @@ def test_answer_without_contact_keeps_the_asked_contact(listener, brain):
 
 
 def test_cannot_do_is_spoken_plainly(listener, brain):
-    brain.intent = {"action": "cannot_do", "params": {"message": "Calling only works in the phone app."}}
+    brain.intent = {"action": "cannot_do", "params": {"message": "I can't control music yet."}}
+    say(listener, "stop the music")
+    assert listener.spoken[-1] == "I can't control music yet."
+    assert listener._pending_clarification is None
+
+
+def test_call_is_answered_without_asking_the_ai(listener, brain):
+    """Both AIs sometimes turned "call Rahul" into a message draft; now it never reaches them."""
     say(listener, "call Rahul")
-    assert listener.spoken[-1] == "Calling only works in the phone app."
+    assert listener.spoken[-1] == "Calling works from the phone app, not from this computer."
+    assert not brain.requests_to("/intent")
     assert listener._pending_clarification is None
 
 

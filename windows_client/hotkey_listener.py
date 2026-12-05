@@ -27,12 +27,15 @@ import openwakeword
 from openwakeword.model import Model
 
 import itertools
+import logging
 import re
 
 import executor
 from executor import execute, RESOLVE_CLARIFICATION, BRAIN_HEADERS, looks_like_valid_email
 from confirmation import classify_confirmation
 import dialog_context
+import quick_replies
+import speech_gate
 import stt_config
 from tts import speak
 import tts
@@ -40,6 +43,11 @@ import tts
 BRAIN_URL = os.getenv("BRAIN_URL", "http://localhost:8008")
 HOTKEY = os.getenv("ASSISTANT_HOTKEY", "ctrl+alt+space")
 SAMPLE_RATE = 16000
+
+# Console output: "Heard", replies and [timing] lines by default; set ASSISTANT_DEBUG=1
+# in .env to also see the internal [debug] details.
+log = logging.getLogger("assistant")
+_audio_status_count = [0]         # mic overflows etc., counted in the audio callback (no printing there)
 
 stt_model = None
 oww_model = None
@@ -60,6 +68,7 @@ def _init_models_and_stream():
     
     print(f"Loading speech-to-text model {STT.label} (first run downloads it, one-time)...")
     stt_model = WhisperModel(STT.model, device="cpu", compute_type="int8")
+    speech_gate.speech_seconds(np.zeros(SAMPLE_RATE // 2, np.int16))   # load the voice detector now, not on the first command
     if STT.hints:
         STT.hint_words = _load_contact_names()
         print(f"[stt] hint words: {len(STT.hint_words)} contact names + app names")
@@ -109,7 +118,7 @@ _record_frames = []
 def _audio_callback(indata, frames, time_info, status):
     global _last_wake_word_time
     if status:
-        print(f"[audio status] {status}")
+        _audio_status_count[0] += 1          # e.g. input overflow; never print inside the callback
         
     if oww_model is not None and not _is_recording and not _busy_lock.locked():
         if tts.is_speaking():
@@ -121,10 +130,12 @@ def _audio_callback(indata, frames, time_info, status):
             if score > 0.5:
                 now = time.time()
                 if now - _last_wake_word_time > 2.0:
-                    print(f"\n[wake word] Hey Jarvis detected (score: {score:.3f})")
                     _last_wake_word_time = now
                     if _busy_lock.acquire(blocking=False):
-                        threading.Thread(target=_handle_wake_word_command, daemon=True).start()
+                        # Printing happens in the handler thread: anything slow in this audio
+                        # callback makes the microphone drop samples ("input overflow").
+                        threading.Thread(target=_handle_wake_word_command, args=(float(score),),
+                                         daemon=True).start()
 
     with _buffer_lock:
         if _is_recording:
@@ -138,7 +149,7 @@ def record_while_held(hotkey: str) -> np.ndarray:
     global _is_recording, _record_frames
     
     with _buffer_lock:
-        print(f"[debug] pre-buffer len: {len(_audio_buffer)}, record_frames len: {len(_record_frames)}")
+        log.debug(f"pre-buffer len: {len(_audio_buffer)}, record_frames len: {len(_record_frames)}")
         _record_frames = list(_audio_buffer)
         _is_recording = True
         
@@ -188,7 +199,7 @@ def _record_until_silence(max_duration=12.0, silence_duration=1.5, threshold=50.
                 
             if recent_frames:
                 recent_audio = np.concatenate(recent_frames, axis=0)
-                if has_speech(recent_audio, threshold):
+                if _loud_enough(recent_audio, threshold):    # cheap check, runs every 100 ms
                     last_speech_time = now
             
             if now - last_speech_time > silence_duration:
@@ -205,12 +216,27 @@ def _record_until_silence(max_duration=12.0, silence_duration=1.5, threshold=50.
         return np.array([], dtype=np.int16)
     return np.concatenate(captured, axis=0)
 
-def has_speech(audio, threshold=50.0):
+def _loud_enough(audio, threshold=50.0) -> bool:
     if audio.size == 0:
         return False
-    rms = np.sqrt(np.mean(audio.astype(np.float64) ** 2))
-    print(f"[debug] audio rms: {rms:.2f}")
-    return rms > threshold
+    return float(np.sqrt(np.mean(audio.astype(np.float64) ** 2))) > threshold
+
+
+def _report_audio_status():
+    """Mic warnings (e.g. input overflow) counted during the recording, reported once, in debug mode."""
+    if _audio_status_count[0]:
+        log.debug(f"microphone reported {_audio_status_count[0]} buffer warning(s) during this recording")
+        _audio_status_count[0] = 0
+
+
+def has_speech(audio, threshold=50.0) -> bool:
+    """Final check before Whisper: loud enough AND the voice detector hears speech.
+    Noise and silence used to be transcribed as "You" and sent to the AI."""
+    if not _loud_enough(audio, threshold):
+        return False
+    speech = speech_gate.contains_speech(audio)
+    log.debug(f"voice detector: speech={speech}")
+    return speech
 
 
 def transcribe(audio: np.ndarray) -> str:
@@ -232,7 +258,7 @@ def _say(msg: str) -> None:
     print(msg)
     t0_speak = time.time()
     speak(msg)
-    print(f"[timing] speak: {time.time() - t0_speak:.2f}s")
+    log.info(f"[timing] speak: {time.time() - t0_speak:.2f}s")
 
 
 def _announce_next_email(index: int) -> None:
@@ -379,7 +405,7 @@ def _set_email_draft(result):
     with _pending_lock:
         _email_draft = result
     result["on_panel"] = _show_email_panel(result)
-    print(f"[debug] email draft {result['draft_id']} open (on_panel={result['on_panel']})")
+    log.debug(f"email draft {result['draft_id']} open (on_panel={result['on_panel']})")
     _say(_email_prompt(result) if result["on_panel"] else result.get("message", "Say yes to send or no to cancel."))
     result["timestamp"] = time.time()       # voice-only answer window starts after the question
 
@@ -396,7 +422,7 @@ def _handle_email_reply(text: str) -> bool:
         with _pending_lock:
             if _email_draft is draft:
                 _email_draft = None
-        print("[debug] voice-only email draft expired")
+        log.debug("voice-only email draft expired")
         if classify_confirmation(text) is not None:
             _say("Sorry, that question timed out, so I didn't do anything. Please ask again.")
             return True
@@ -411,7 +437,7 @@ def _handle_email_reply(text: str) -> bool:
         t0_exec = time.time()
         if not _finish_email_draft(send=(decision == "yes")):
             _say("Sorry, that question timed out, so I didn't do anything. Please ask again.")
-        print(f"[timing] execute (confirmed): {time.time() - t0_exec:.2f}s")
+        log.info(f"[timing] execute (confirmed): {time.time() - t0_exec:.2f}s")
         return True
 
     if not on_panel and len(text.split()) <= _MIN_EDIT_WORDS:
@@ -436,7 +462,7 @@ def _handle_email_reply(text: str) -> bool:
     if intent.get("action") == "edit_draft":
         _apply_draft_edit(draft, intent.get("params") or {})
     else:
-        print("[debug] email draft is open, but this is a separate command")
+        log.debug("email draft is open, but this is a separate command")
         _run_intent(intent)                  # the draft stays open
     return True
 
@@ -505,7 +531,7 @@ def _handle_result(result):
         
         t0_speak = time.time()
         speak(msg)
-        print(f"[timing] speak: {time.time() - t0_speak:.2f}s")
+        log.info(f"[timing] speak: {time.time() - t0_speak:.2f}s")
         # The answer window starts once the question has been heard, not before.
         _pending_clarification["timestamp"] = time.time()
     elif isinstance(result, dict) and result.get("needs_confirmation") and result.get("kind") == "send_email":
@@ -514,7 +540,7 @@ def _handle_result(result):
         result["timestamp"] = time.time()
         with _pending_lock:
             _pending_confirmation = result
-        print(f"[debug] _pending_confirmation SET to {result.get('kind')} in _handle_result")
+        log.debug(f"_pending_confirmation SET to {result.get('kind')} in _handle_result")
 
         if result.get("kind") == "app_suggestion":
             msg = f"Did you mean {result['suggested']}? Hold the hotkey and say yes or no."
@@ -529,7 +555,7 @@ def _handle_result(result):
         
         t0_speak = time.time()
         speak(msg)
-        print(f"[timing] speak: {time.time() - t0_speak:.2f}s")
+        log.info(f"[timing] speak: {time.time() - t0_speak:.2f}s")
     elif isinstance(result, dict) and result.get("needs_mail_walkthrough"):
         res = executor.MAIL_WALKTHROUGH["announce"](result["index"])
         _handle_result(res)
@@ -539,18 +565,18 @@ def _handle_result(result):
         
         t0_speak = time.time()
         speak(result if isinstance(result, str) else str(result))
-        print(f"[timing] speak: {time.time() - t0_speak:.2f}s")
+        log.info(f"[timing] speak: {time.time() - t0_speak:.2f}s")
 
 
 def _process_audio(audio: np.ndarray, t_record: float):
     global _pending_confirmation, _pending_clarification
     if not has_speech(audio):
-        print("Audio too quiet, ignoring.")
+        print("No speech heard (silence or background noise), ignoring.")
         return
 
     text = transcribe(audio)
     t_transcribe = time.time()
-    print(f"[timing] transcribe: {t_transcribe - t_record:.2f}s")
+    log.info(f"[timing] transcribe: {t_transcribe - t_record:.2f}s")
     
     if not text:
         print("Didn't catch anything.")
@@ -595,21 +621,21 @@ def handle_text(text: str):
                 result = f"Sorry, I couldn't draft that message: {e}"
             _handle_result(result)
         else:
-            print("[debug] reply to the question was a separate command")
+            log.debug("reply to the question was a separate command")
             _run_intent(intent)
         return
     elif _pending_clarification:
-        print("[debug] _pending_clarification EXPIRED, clearing it.")
+        log.debug("_pending_clarification EXPIRED, clearing it.")
         _pending_clarification = None
 
     timeout = 15.0
     if _pending_confirmation and _pending_confirmation.get("kind") == "mail_walkthrough":
         timeout = 45.0
 
-    print(f"[debug] _pending_confirmation CHECKED in _process_audio: is_set={bool(_pending_confirmation)}")
+    log.debug(f"_pending_confirmation CHECKED in _process_audio: is_set={bool(_pending_confirmation)}")
 
     if _pending_confirmation and (time.time() - _pending_confirmation["timestamp"] >= timeout):
-        print(f"[debug] _pending_confirmation EXPIRED (timeout={timeout}s), clearing it.")
+        log.debug(f"_pending_confirmation EXPIRED (timeout={timeout}s), clearing it.")
         with _pending_lock:
             _pending_confirmation = None
         if classify_confirmation(text) is not None and not _email_draft:
@@ -620,7 +646,7 @@ def handle_text(text: str):
             return
 
     if _pending_confirmation:
-        print(f"[debug] _pending_confirmation ACTIVE and unexpired (kind: {_pending_confirmation.get('kind')})")
+        log.debug(f"_pending_confirmation ACTIVE and unexpired (kind: {_pending_confirmation.get('kind')})")
         kind = _pending_confirmation.get("kind")
         
         if kind == "mail_walkthrough":
@@ -656,7 +682,7 @@ def handle_text(text: str):
                     _pending_confirmation["timestamp"] = time.time()
                     return
                 if intent.get("action") != "reply_email":
-                    print("[debug] reply during mail reading was a separate command")
+                    log.debug("reply during mail reading was a separate command")
                     _pending_confirmation["timestamp"] = time.time()   # "next" still works afterwards
                     _run_intent(intent)
                     return
@@ -665,7 +691,7 @@ def handle_text(text: str):
             t0_exec = time.time()
             res = executor.MAIL_WALKTHROUGH["reply"](index, instruction)
             _pending_confirmation = None
-            print(f"[timing] execute (reply): {time.time() - t0_exec:.2f}s")
+            log.info(f"[timing] execute (reply): {time.time() - t0_exec:.2f}s")
             _handle_result(res)
             return
 
@@ -687,24 +713,29 @@ def handle_text(text: str):
                     "params": _pending_confirmation["original_params"]
                 }
                 _pending_confirmation = None
-                print("[debug] _pending_confirmation CLEARED in app_suggestion confirm")
+                log.debug("_pending_confirmation CLEARED in app_suggestion confirm")
                 result = execute(intent)
             else:
                 _pending_confirmation = None
-            print(f"[timing] execute (confirmed): {time.time() - t0_exec:.2f}s")
+            log.info(f"[timing] execute (confirmed): {time.time() - t0_exec:.2f}s")
             _handle_result(result)
             return
         elif decision == "no":
             # Always clear: a declined action must never be executable by a later "yes".
             _pending_confirmation = None
-            print("[debug] _pending_confirmation CLEARED after user said no")
+            log.debug("_pending_confirmation CLEARED after user said no")
             _say("Okay, I won't do that.")
             return
         else:
             _pending_confirmation = None
-            print("[debug] _pending_confirmation CLEARED (reply was not yes/no)")
+            log.debug("_pending_confirmation CLEARED (reply was not yes/no)")
 
     if _email_draft and _handle_email_reply(text):
+        return
+
+    quick = quick_replies.quick_reply(text)      # "thank you", "hello", "call Rahul": no AI needed
+    if quick:
+        _say(quick)
         return
 
     intent = _ask_brain(text)
@@ -725,7 +756,7 @@ def _ask_brain(text: str, context: str = None):
             return None
         resp.raise_for_status()
         intent = resp.json()
-        print(f"[timing] brain API: {time.time() - t0_brain:.2f}s")
+        log.info(f"[timing] brain API: {time.time() - t0_brain:.2f}s")
     except requests.RequestException as e:
         speak("Sorry, I couldn't reach the brain service.")
         print(f"Error calling brain: {e}")
@@ -742,7 +773,7 @@ def _run_intent(intent: dict) -> None:
         result = "I'm not reading an email right now. Say 'check my email' first."
     else:
         result = execute(intent)
-    print(f"[timing] execute: {time.time() - t0_exec:.2f}s")
+    log.info(f"[timing] execute: {time.time() - t0_exec:.2f}s")
     _handle_result(result)
 
 
@@ -751,7 +782,8 @@ def _handle_command_impl():
         t0 = time.time()
         audio = record_while_held(HOTKEY)
         t_record = time.time()
-        print(f"[timing] record_while_held: {t_record - t0:.2f}s")
+        log.info(f"[timing] record_while_held: {t_record - t0:.2f}s")
+        _report_audio_status()
         
         _process_audio(audio, t_record)
     except Exception as e:
@@ -759,14 +791,16 @@ def _handle_command_impl():
         traceback.print_exc()
 
 
-def _handle_wake_word_command():
+def _handle_wake_word_command(score: float = 0.0):
+    print(f"\n[wake word] Hey Jarvis detected (score: {score:.3f})")
     import pythoncom
     pythoncom.CoInitialize()
     try:
         t0 = time.time()
         audio = _record_until_silence()
         t_record = time.time()
-        print(f"[timing] record_until_silence: {t_record - t0:.2f}s")
+        log.info(f"[timing] record_until_silence: {t_record - t0:.2f}s")
+        _report_audio_status()
         
         _process_audio(audio, t_record)
     except Exception as e:
@@ -786,22 +820,22 @@ def handle_command():
         # Those repeats belong to the recording already in progress - ignore silently.
         return
 
-    print(f"[debug] handle_command called, lock_held={_busy_lock.locked()}, is_speaking={tts.is_speaking()}")
+    log.debug(f"handle_command called, lock_held={_busy_lock.locked()}, is_speaking={tts.is_speaking()}")
 
     if _busy_lock.locked():
         if tts.is_speaking():
-            print("[debug] branch: INTERRUPT")
-            print("[debug] calling tts.stop_speaking()...")
+            log.debug("branch: INTERRUPT")
+            log.debug("calling tts.stop_speaking()...")
             tts.stop_speaking()
-            print("[debug] tts.stop_speaking() returned. Polling for lock...")
+            log.debug("tts.stop_speaking() returned. Polling for lock...")
             
             # poll in a short loop (up to 0.5s, checking every 0.05s) for _busy_lock to become available
             t0 = time.time()
             while _busy_lock.locked() and (time.time() - t0) < 0.5:
                 time.sleep(0.05)
-            print(f"[debug] polling finished. lock freed={not _busy_lock.locked()}")
+            log.debug(f"polling finished. lock freed={not _busy_lock.locked()}")
         else:
-            print("[debug] branch: STILL_PROCESSING (locked, but not speaking)")
+            log.debug("branch: STILL_PROCESSING (locked, but not speaking)")
             
     if not _busy_lock.acquire(blocking=False):
         if _is_recording:
@@ -813,7 +847,7 @@ def handle_command():
             _last_print_time = time.time()
         return
         
-    print("[debug] branch: NORMAL_START")
+    log.debug("branch: NORMAL_START")
         
     def _run_and_release():
         pythoncom.CoInitialize()
@@ -886,6 +920,10 @@ def main():
                     help="type commands instead of speaking (no microphone or hotkey needed)")
     ap.add_argument("--mute", action="store_true", help="print replies instead of speaking them")
     args = ap.parse_args()
+    import sys
+    # stdout, like the rest of the output, so lines appear in the order they happen.
+    logging.basicConfig(level=logging.DEBUG if os.getenv("ASSISTANT_DEBUG") == "1" else logging.INFO,
+                        format="%(message)s", stream=sys.stdout)
 
     global speak
     if args.mute:

@@ -147,6 +147,8 @@ SYSTEM_PROMPT = (
     "answer_question is only for questions the USER asks you - never use it "
     "to ask the user for missing details; call the action with what you have instead. "
     "Never invent content the user did not say (names, messages, times). "
+    "For greetings, thanks, compliments or other small talk, use answer_question so the "
+    "user gets a friendly spoken reply. "
     "If the words make no sense as a request, use no_action."
 )
 
