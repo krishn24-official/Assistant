@@ -631,24 +631,43 @@ def handle_text(text: str):
             
             is_cancel = len(words) <= 5 and (norm_text in ["cancel", "stop", "exit", "quit", "done", "that's it", "nothing", "nevermind", "never mind"] or any(w in words for w in ["cancel", "stop", "exit", "quit"]))
             is_skip = len(words) <= 5 and (norm_text in ["next", "skip", "no", "no thanks", "nope"] or any(w in words for w in ["next", "skip", "no", "nope"]))
-            
-            if is_cancel or is_skip:
+
+            if is_cancel:
+                # Found in review: "stop" used to read out the next email like "next" did.
                 _pending_confirmation = None
-                print(f"[debug] _pending_confirmation CLEARED in mail_walkthrough {'cancel' if is_cancel else 'skip'}")
+                _say("Okay, I'll stop reading your mail.")
+                return
+            if is_skip:
+                _pending_confirmation = None
                 _announce_next_email(index)
                 return
-            else:
-                t0_exec = time.time()
-                import re
-                instruction = re.sub(r'^(reply|saying|yes)\b[\s,.]*', '', text, flags=re.IGNORECASE).strip()
 
-                res = executor.MAIL_WALKTHROUGH["reply"](index, instruction)
-                _pending_confirmation = None
-                print("[debug] _pending_confirmation CLEARED in mail_walkthrough reply")
-                t_exec = time.time()
-                print(f"[timing] execute (reply): {t_exec - t0_exec:.2f}s")
-                _handle_result(res)
-                return
+            # "reply ...", "yes ..." -> a reply straight away; anything else: let the brain decide
+            # whether it answers this email or is a separate command (found in review: "open
+            # chrome" used to generate an email reply).
+            direct = re.match(r"^\s*(?:reply|yes|yeah|answer)\b[\s,.:]*(?:(?:saying|that)\b[\s,.:]*)?(.*)$",
+                              text, flags=re.IGNORECASE | re.DOTALL)
+            if direct:
+                instruction = direct.group(1).strip()
+            else:
+                email = executor._last_unread_emails[index]
+                intent = _ask_brain(text, context=dialog_context.mail_context(email))
+                if intent is None:
+                    _pending_confirmation["timestamp"] = time.time()
+                    return
+                if intent.get("action") != "reply_email":
+                    print("[debug] reply during mail reading was a separate command")
+                    _pending_confirmation["timestamp"] = time.time()   # "next" still works afterwards
+                    _run_intent(intent)
+                    return
+                instruction = str((intent.get("params") or {}).get("instruction") or "").strip()
+
+            t0_exec = time.time()
+            res = executor.MAIL_WALKTHROUGH["reply"](index, instruction)
+            _pending_confirmation = None
+            print(f"[timing] execute (reply): {time.time() - t0_exec:.2f}s")
+            _handle_result(res)
+            return
 
         decision = classify_confirmation(text)
 
@@ -719,6 +738,8 @@ def _run_intent(intent: dict) -> None:
     t0_exec = time.time()
     if intent.get("action") == "edit_draft":
         result = "There's no email draft open to change."
+    elif intent.get("action") == "reply_email":
+        result = "I'm not reading an email right now. Say 'check my email' first."
     else:
         result = execute(intent)
     print(f"[timing] execute: {time.time() - t0_exec:.2f}s")

@@ -4,11 +4,13 @@ Windows action. This is the only file that touches the OS - keeping it
 separate makes it easy to write an equivalent macOS/Linux executor later
 without touching the brain at all.
 """
-import os
-import subprocess
-import webbrowser
 import difflib
+import inspect
+import os
 import re
+import subprocess
+import traceback
+import webbrowser
 
 from pathlib import Path
 from dotenv import load_dotenv
@@ -145,18 +147,6 @@ def open_website(site: str) -> str:
             }
         return f"Opening {site}."
     return web_search(site)  # fallback: just search for it
-
-
-def draft_email(to: str, subject: str, body: str) -> str:
-    # mailto: opens the default mail client with a pre-filled draft -
-    # works everywhere without needing Outlook COM automation for v1.
-    # Swap in win32com.client for richer Outlook-specific drafts later.
-    mailto = (
-        f"mailto:{to}?subject={requests.utils.quote(subject)}"
-        f"&body={requests.utils.quote(body)}"
-    )
-    os.startfile(mailto)
-    return f"Drafted an email to {to}."
 
 
 def draft_message(contact: str, intent: str) -> str:
@@ -559,22 +549,39 @@ MAIL_WALKTHROUGH = {
 }
 
 
+def _no_action(reason: str = "unclear", **_ignored) -> str:
+    print(f"[no_action] {reason}")          # the AI's reason is for the console, not to be read out
+    return "Sorry, I didn't catch that."
+
+
+def _cannot_do(message: str = "", **_ignored) -> str:
+    return message or "Sorry, I can't do that on this computer yet."
+
+
 DISPATCH = {
-    "open_app": lambda p: open_app(**p),
-    "web_search": lambda p: web_search(**p),
-    "draft_email": lambda p: draft_email(**p),
-    "draft_message": lambda p: draft_message(**p),
-    "set_reminder": lambda p: set_reminder(**p),
-    "create_folder": lambda p: create_folder(**p),
-    "answer_question": lambda p: answer_question(**p),
-    "play_video": lambda p: play_video(**p),
-    "open_folder": lambda p: open_folder(**p),
-    "search_files": lambda p: search_files(**p),
-    "open_website": lambda p: open_website(**p),
-    "check_mail": lambda p: check_mail(),
-    "send_email": lambda p: send_email_action(**p),
-    "no_action": lambda p: f"Didn't catch a clear command ({p.get('reason', 'unclear')}).",
-    "cannot_do": lambda p: p.get("message") or "Sorry, I can't do that on this computer yet.",
+    "open_app": open_app,
+    "web_search": web_search,
+    "draft_message": draft_message,
+    "set_reminder": set_reminder,
+    "create_folder": create_folder,
+    "answer_question": answer_question,
+    "play_video": play_video,
+    "open_folder": open_folder,
+    "search_files": search_files,
+    "open_website": open_website,
+    "check_mail": check_mail,
+    "send_email": send_email_action,
+    "no_action": _no_action,
+    "cannot_do": _cannot_do,
+}
+
+# What to say when an action fails: "Sorry, I couldn't <label>."
+_ACTION_LABELS = {
+    "open_app": "open that app", "web_search": "search for that", "draft_message": "draft that message",
+    "set_reminder": "set that reminder", "create_folder": "create that folder",
+    "answer_question": "answer that", "play_video": "play that video", "open_folder": "open that folder",
+    "search_files": "search your files", "open_website": "open that website",
+    "check_mail": "check your mail", "send_email": "prepare that email",
 }
 
 def spoken_email(text: str) -> str:
@@ -623,10 +630,36 @@ RESOLVE_CLARIFICATION = {
 }
 
 
-def execute(intent: dict) -> str:
+def execute(intent: dict):
+    """Run one action from the brain. Never raises: every failure becomes a short
+    sentence to speak (audit H4: failures used to be silent), and the AI's arguments
+    are checked against the function first (audit H5: extra or missing ones crashed)."""
     action = intent.get("action")
-    params = intent.get("params") or {}
-    handler = DISPATCH.get(action)
-    if not handler:
-        return f"Don't know how to handle action '{action}' yet."
-    return handler(params)
+    params = intent.get("params")
+    params = params if isinstance(params, dict) else {}
+    fn = DISPATCH.get(action)
+    if not fn:
+        print(f"[execute] unknown action {action!r}")
+        return "Sorry, I can't do that yet."
+
+    sig = inspect.signature(fn)
+    takes_any = any(p.kind is p.VAR_KEYWORD for p in sig.parameters.values())
+    args = {k: v for k, v in params.items() if takes_any or k in sig.parameters}
+    if set(params) - set(args):
+        print(f"[execute] {action}: ignoring unexpected details {sorted(set(params) - set(args))}")
+    missing = [name for name, p in sig.parameters.items()
+               if p.default is p.empty and p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)
+               and (args.get(name) is None or (isinstance(args.get(name), str) and not args[name].strip()))]
+    if missing:
+        print(f"[execute] {action}: missing {missing}")
+        return "I didn't catch all the details for that. Please say it again with a bit more detail."
+
+    try:
+        return fn(**args)
+    except Exception as e:
+        print(f"[execute] {action} failed:")
+        traceback.print_exc()
+        label = _ACTION_LABELS.get(action, "do that")
+        if isinstance(e, requests.RequestException):
+            return f"Sorry, I couldn't {label}. A service didn't respond - please try again."
+        return f"Sorry, I couldn't {label}."

@@ -19,11 +19,12 @@ sys.path.insert(0, os.path.join(ROOT, "brain"))
 sys.path.insert(0, os.path.join(ROOT, "windows_client"))
 
 import llm_providers as lp          # noqa: E402
-from dialog_context import clarification_context, draft_context   # noqa: E402
+from dialog_context import clarification_context, draft_context, mail_context   # noqa: E402
 
 DRAFT = draft_context({"to": "krishna@example.com", "subject": "Hello", "body": "Hello"})
 QUESTION = clarification_context({"question": "What would you like to say to Rahul?",
                                   "action": "draft_message", "contact": "Rahul"})
+MAIL = mail_context({"from": "Priya Sharma <priya@example.com>", "subject": "Lunch tomorrow?"})
 
 
 def has(field, *words):
@@ -65,6 +66,11 @@ CASES = [
     ("Open Chrome.", DRAFT, {"open_app"}, has("app_name", "chrome")),
     ("Tell him I'm running late.", QUESTION, {"draft_message"}, has("intent", "late")),
     ("Close Chrome.", QUESTION, {"cannot_do"}, anything),
+    ("Tell her one pm works for me.", MAIL, {"reply_email"},
+     lambda p: any(w in str(p.get("instruction", "")).lower() for w in ("1", "one"))),
+    ("Say I'm busy this week.", MAIL, {"reply_email"}, has("instruction", "busy")),
+    ("Open Chrome.", MAIL, {"open_app"}, has("app_name", "chrome")),
+    ("Play Arijit Singh songs on YouTube.", MAIL, {"play_video"}, has("query", "arijit")),
 ]
 
 
@@ -103,7 +109,7 @@ def main():
                 ok += good
                 if not good:
                     got = err or f"{out['action']} {out['params']}"
-                    misses.append((text, "draft open" if ctx is DRAFT else "after question" if ctx else "", got))
+                    misses.append((text, {DRAFT: "draft open", QUESTION: "after question", MAIL: "reading mail"}.get(ctx, ""), got))
                 if name != "local":
                     time.sleep(4)             # stay under free-tier rate limits
         times.sort()

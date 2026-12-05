@@ -250,6 +250,27 @@ TOOLS_OPENAI_FORMAT: List[Dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "reply_email",
+            "description": (
+                "Reply to the email that is currently being read aloud to the user (shown in the "
+                "context). Use this only while the context says an email is being read and the user "
+                "wants to answer it. If they ask for something unrelated, use another tool."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "instruction": {
+                        "type": "string",
+                        "description": "what the reply should say, in the user's words; empty if they just want a reply",
+                    },
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "edit_draft",
             "description": (
                 "Change the email draft that is currently open (shown in the context). Use this when the "

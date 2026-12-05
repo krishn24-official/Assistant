@@ -26,6 +26,7 @@ class FakeBrain:
         self.matches = matches or []
         self.calls = []
         self.sent = []
+        self.responses = {}        # path suffix -> JSON reply, for any other endpoint
 
     def post(self, url, json=None, **kwargs):
         self.calls.append((url, json))
@@ -39,7 +40,7 @@ class FakeBrain:
         elif url.endswith("/contacts/resolve"):
             r.json.return_value = {"matches": self.matches}
         else:
-            r.json.return_value = {}
+            r.json.return_value = next((v for k, v in self.responses.items() if url.endswith(k)), {})
         return r
 
     def requests_to(self, path):
