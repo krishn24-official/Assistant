@@ -39,10 +39,33 @@ android {
         buildConfig = true
     }
 
+    // Release signing uses your own key, kept outside git in android_client/keystore.properties:
+    //   storeFile=C:/path/to/voiceassistant-release.jks
+    //   storePassword=...
+    //   keyAlias=voiceassistant
+    //   keyPassword=...
+    // Without that file the release APK is built unsigned (never with the shared debug key).
+    val keystorePropertiesFile = rootProject.file("keystore.properties")
+    if (keystorePropertiesFile.exists()) {
+        val keystoreProperties = Properties().apply { load(FileInputStream(keystorePropertiesFile)) }
+        signingConfigs {
+            create("release") {
+                storeFile = file(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            if (keystorePropertiesFile.exists()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

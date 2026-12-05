@@ -176,7 +176,7 @@ class BrainClient {
                     }
                 }
             } catch (e: Exception) {
-                Log.w("BrainClient", "${provider.name} failed for getIntent: ${e.message}")
+                Log.w("BrainClient", "${provider.name} failed for getIntent: ${e.javaClass.simpleName}")
                 lastError.append("${provider.name}: ${e.message}\n")
             }
         }
@@ -203,7 +203,7 @@ class BrainClient {
                         .getString("content")
                 }
             } catch (e: Exception) {
-                Log.w("BrainClient", "${provider.name} failed for getAnswer: ${e.message}")
+                Log.w("BrainClient", "${provider.name} failed for getAnswer: ${e.javaClass.simpleName}")
                 lastError.append("${provider.name}: ${e.message}\n")
             }
         }

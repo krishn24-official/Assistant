@@ -13,9 +13,6 @@ import android.speech.tts.TextToSpeech
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.media.AudioFormat
-import android.media.AudioRecord
-import android.media.MediaRecorder
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
@@ -72,6 +69,11 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             text = "Start Background Assistant"
             textSize = 18f
             setOnClickListener {
+                if (!WakeWordService.hasMicPermission(this@MainActivity)) {
+                    statusText.text = "Allow microphone access first, then try again."
+                    requestRuntimePermissions()
+                    return@setOnClickListener
+                }
                 val intent = Intent(this@MainActivity, WakeWordService::class.java)
                 startForegroundService(intent)
                 statusText.text = "Background service started"
@@ -139,121 +141,6 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
     }
     
-//    private fun testWakeWord() {
-//        if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-//            statusText.text = "Need RECORD_AUDIO permission"
-//            return
-//        }
-//
-//        statusText.text = "Initializing WakeWordDetector..."
-//        CoroutineScope(Dispatchers.IO).launch {
-//            try {
-//                val detector = WakeWordDetector(this@MainActivity)
-//
-//                val sampleRate = 16000
-//                val channelConfig = AudioFormat.CHANNEL_IN_MONO
-//                val audioFormat = AudioFormat.ENCODING_PCM_16BIT
-//                val minBufferSize = AudioRecord.getMinBufferSize(sampleRate, channelConfig, audioFormat)
-//
-//                val audioRecord = AudioRecord(
-//                    MediaRecorder.AudioSource.MIC,
-//                    sampleRate,
-//                    channelConfig,
-//                    audioFormat,
-//                    maxOf(minBufferSize, 1280 * 2)
-//                )
-//
-//                runOnUiThread { statusText.text = "Listening for 15s... (Say 'Hey Jarvis')" }
-//                audioRecord.startRecording()
-//
-//                val buffer = ShortArray(1280)
-//                // 15 seconds at 16kHz with 1280 sample chunks = ~188 chunks
-//                for (i in 0 until 188) {
-//                    var read = 0
-//                    while (read < 1280) {
-//                        val result = audioRecord.read(buffer, read, 1280 - read)
-//                        if (result < 0) break
-//                        read += result
-//                    }
-//                    if (read == 1280) {
-//                        val score = detector.processChunk(buffer)
-//                        Log.d("WakeWord", "Chunk $i Score: $score")
-//                    }
-//                }
-//
-//                audioRecord.stop()
-//                audioRecord.release()
-//                detector.close()
-//
-//                runOnUiThread { statusText.text = "Done debugging Wake Word. Check Logcat!" }
-//            } catch (e: Exception) {
-//                Log.e("WakeWord", "Error", e)
-//                runOnUiThread { statusText.text = "Error: ${e.message}" }
-//            }
-//        }
-//    }
-
-    private fun testWakeWord() {
-        if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            statusText.text = "Need RECORD_AUDIO permission"
-            return
-        }
-
-        statusText.text = "Initializing WakeWordDetector..."
-        CoroutineScope(Dispatchers.IO).launch {
-            try {
-                val detector = WakeWordDetector(this@MainActivity)
-
-                val sampleRate = 16000
-                val channelConfig = AudioFormat.CHANNEL_IN_MONO
-                val audioFormat = AudioFormat.ENCODING_PCM_16BIT
-                val minBufferSize = AudioRecord.getMinBufferSize(sampleRate, channelConfig, audioFormat)
-
-                // VOICE_RECOGNITION is often better than MIC for raw audio on Android
-                val audioRecord = AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                    sampleRate,
-                    channelConfig,
-                    audioFormat,
-                    maxOf(minBufferSize, 1280 * 2)
-                )
-
-                runOnUiThread { statusText.text = "Listening for 15s... (Say 'Hey Jarvis')" }
-                audioRecord.startRecording()
-
-                val buffer = ShortArray(1280)
-                for (i in 0 until 188) {
-                    var read = 0
-                    while (read < 1280) {
-                        val result = audioRecord.read(buffer, read, 1280 - read)
-                        if (result < 0) break
-                        read += result
-                    }
-                    if (read == 1280) {
-                        // Calculate volume (RMS) to prove if we're capturing silence
-                        var sum = 0.0
-                        for (sample in buffer) {
-                            sum += (sample.toDouble() * sample.toDouble())
-                        }
-                        val rms = Math.sqrt(sum / buffer.size)
-
-                        val score = detector.processChunk(buffer)
-                        Log.d("WakeWord", "Chunk $i | Vol: ${rms.toInt()} | Score: $score")
-                    }
-                }
-
-                audioRecord.stop()
-                audioRecord.release()
-                detector.close()
-
-                runOnUiThread { statusText.text = "Done debugging Wake Word. Check Logcat!" }
-            } catch (e: Exception) {
-                Log.e("WakeWord", "Error", e)
-                runOnUiThread { statusText.text = "Error: ${e.message}" }
-            }
-        }
-    }
-
 
     private fun startListening() {
         statusText.text = "Listening..."

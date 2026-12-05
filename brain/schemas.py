@@ -63,21 +63,6 @@ TOOLS_OPENAI_FORMAT: List[Dict[str, Any]] = [
     {
         "type": "function",
         "function": {
-            "name": "set_reminder",
-            "description": "Set a reminder/alarm for a given time and label.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "when": {"type": "string", "description": "natural language time, e.g. 'in 20 minutes'"},
-                    "label": {"type": "string"},
-                },
-                "required": ["when", "label"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
             "name": "no_action",
             "description": "Use this when the input isn't a clear command - unclear audio, silence, or unrelated speech",
             "parameters": {
@@ -96,7 +81,8 @@ TOOLS_OPENAI_FORMAT: List[Dict[str, Any]] = [
             "description": (
                 "Use when the request is clear but this assistant cannot do it on this computer yet - "
                 "e.g. phone calls (only in the phone app), stopping or controlling music, closing apps, "
-                "typing text into apps. Do not substitute a different action."
+                "typing text into apps, setting reminders, alarms or timers. "
+                "Do not substitute a different action."
             ),
             "parameters": {
                 "type": "object",

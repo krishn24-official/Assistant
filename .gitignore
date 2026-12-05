@@ -16,6 +16,9 @@ local_models/
 android_client/*.iml
 android_client/.gradle/
 android_client/local.properties
+android_client/keystore.properties
+*.jks
+*.keystore
 android_client/.idea/
 android_client/build/
 android_client/app/build/

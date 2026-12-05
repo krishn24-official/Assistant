@@ -60,7 +60,7 @@ CASES = [
     ("Find my resume file.", None, {"search_files"}, has("query", "resume")),
     ("Play the new Avengers trailer.", None, {"play_video"}, has("query", "avengers")),
     ("Send a WhatsApp message to Rahul saying I'm running late.", None, {"draft_message"}, has("contact", "rahul")),
-    ("Remind me in 20 minutes to drink water.", None, {"set_reminder"}, has("label", "water")),
+    ("Remind me in 20 minutes to drink water.", None, {"cannot_do"}, anything),
     ("Change the subject to Monday meeting.", DRAFT, {"edit_draft"}, has("subject", "monday")),
     ("Right from Naruto.", DRAFT, {"edit_draft"}, has("body", "naruto")),
     ("Open Chrome.", DRAFT, {"open_app"}, has("app_name", "chrome")),

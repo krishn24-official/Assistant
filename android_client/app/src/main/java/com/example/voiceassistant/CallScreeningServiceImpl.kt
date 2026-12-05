@@ -26,10 +26,10 @@ class CallScreeningServiceImpl : CallScreeningService() {
             Log.d(TAG, "onScreenCall: incoming call received")
 
             val number = callDetails.handle?.schemeSpecificPart ?: "unknown"
-            Log.d(TAG, "Caller number: $number")
+            // Caller number / name are never logged: logcat is readable over USB and in bug reports.
 
             val callerName = lookupContactName(number) ?: number
-            Log.d(TAG, "Caller name resolved: $callerName")
+            Log.d(TAG, "Caller lookup done (in contacts: ${callerName != number})")
 
             // MUST be called quickly — Android will time out if we block here
             Log.d(TAG, "respondToCall: allowing call to ring")
@@ -42,6 +42,8 @@ class CallScreeningServiceImpl : CallScreeningService() {
             if (service != null) {
                 Log.d(TAG, "Delegating incoming call announcement to running WakeWordService")
                 service.handleIncomingCall(callerName)
+            } else if (!WakeWordService.hasMicPermission(this)) {
+                Log.w(TAG, "No microphone permission - not announcing; the call rings normally")
             } else {
                 Log.d(TAG, "WakeWordService not active; starting WakeWordService for call")
                 val intent = Intent(this, WakeWordService::class.java)
@@ -93,7 +95,7 @@ class CallScreeningServiceImpl : CallScreeningService() {
             }
             null
         } catch (e: Exception) {
-            Log.e(TAG, "lookupContactName failed for $phoneNumber", e)
+            Log.e(TAG, "lookupContactName failed", e)
             null
         }
     }

@@ -44,6 +44,11 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
 
     companion object {
         var instance: WakeWordService? = null
+
+        /** Callers check this before starting the service: it records audio. */
+        fun hasMicPermission(context: Context): Boolean =
+            ActivityCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
     }
 
     private var tts: TextToSpeech? = null
@@ -177,6 +182,15 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun startWakeWordLoop() {
+        // Checked inline (not via hasMicPermission) so Android lint can see the check.
+        if (ActivityCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED) {
+            // Without RECORD_AUDIO, AudioRecord throws (and Android 14 refuses a microphone
+            // foreground service). Stop instead of crashing; incoming calls just ring normally.
+            Log.w("WakeWordService", "Microphone permission not granted - stopping")
+            stopSelf()
+            return
+        }
         preferredAudioDevice = setupAudioRouting()
 
         val sampleRate = 16000
@@ -273,7 +287,7 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
                 override fun onResults(results: Bundle?) {
                     val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     val transcript = matches?.firstOrNull() ?: ""
-                    Log.d("WakeWordService", "Heard: $transcript")
+                    Log.d("WakeWordService", "Heard a command (${transcript.length} chars)")
                     
                     if (transcript.isNotEmpty()) {
                         processCommand(transcript)
@@ -312,7 +326,7 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
      * Seamlessly handles incoming phone calls completely in the background without launching any activity!
      */
     fun handleIncomingCall(callerName: String) {
-        Log.d("WakeWordService", "handleIncomingCall for $callerName")
+        Log.d("WakeWordService", "handleIncomingCall")
         isProcessingCommand = true
         audioRecord?.stop() // Release mic immediately
         detector?.reset()
@@ -364,7 +378,7 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
             override fun onResults(results: Bundle?) {
                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 val text = matches?.firstOrNull()?.lowercase(Locale.US) ?: ""
-                Log.d("WakeWordService", "Call decision heard: $text")
+                Log.d("WakeWordService", "Call decision reply received (${text.length} chars)")
 
                 when (VoiceDecisions.classifyCallDecision(text)) {
                     VoiceDecisions.CallDecision.ANSWER -> {

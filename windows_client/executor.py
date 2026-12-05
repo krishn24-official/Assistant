@@ -179,12 +179,6 @@ def _draft_message_core(contact: str, intent: str) -> str:
         return f"Drafted for {contact}: {draft}"
 
 
-def set_reminder(when: str, label: str) -> str:
-    # v1 stub - wire up to Windows Task Scheduler or a simple background
-    # timer thread later. For now, just acknowledge it.
-    return f"Reminder noted: {label} ({when}). (Reminder execution not wired up yet.)"
-
-
 # Characters Windows forbids in names, plus control characters; and device names
 # Windows reserves (a folder called "con" or "nul" can't be created or removed normally).
 _BAD_NAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
@@ -562,7 +556,6 @@ DISPATCH = {
     "open_app": open_app,
     "web_search": web_search,
     "draft_message": draft_message,
-    "set_reminder": set_reminder,
     "create_folder": create_folder,
     "answer_question": answer_question,
     "play_video": play_video,
@@ -578,7 +571,7 @@ DISPATCH = {
 # What to say when an action fails: "Sorry, I couldn't <label>."
 _ACTION_LABELS = {
     "open_app": "open that app", "web_search": "search for that", "draft_message": "draft that message",
-    "set_reminder": "set that reminder", "create_folder": "create that folder",
+    "create_folder": "create that folder",
     "answer_question": "answer that", "play_video": "play that video", "open_folder": "open that folder",
     "search_files": "search your files", "open_website": "open that website",
     "check_mail": "check your mail", "send_email": "prepare that email",
