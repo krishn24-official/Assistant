@@ -34,6 +34,7 @@ import executor
 from executor import execute, RESOLVE_CLARIFICATION, BRAIN_HEADERS, looks_like_valid_email
 from confirmation import classify_confirmation
 import dialog_context
+import file_search
 import quick_replies
 import speech_gate
 import stt_config
@@ -929,6 +930,8 @@ def main():
     if args.mute:
         speak = tts.speak = lambda msg: None     # replies are still printed by _say
     tts.warm_up()                    # create the voice while the models load
+    # The Windows Search service can take ~12 s to answer its first query: pay that now.
+    threading.Thread(target=file_search.warm_up, daemon=True).start()
 
     if args.type:
         typing_loop()

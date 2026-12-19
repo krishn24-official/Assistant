@@ -18,6 +18,8 @@ load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
 import requests
 
+import file_search
+
 BRAIN_URL = os.getenv("BRAIN_URL", "http://localhost:8008")
 # Shared secret for the brain API. Required by the brain when ASSISTANT_TOKEN
 # is set in .env; without it the brain only accepts requests from this PC.
@@ -225,54 +227,26 @@ def create_folder(name: str, location: str = "desktop", **_ignored) -> str:
         return f"I couldn't create that folder ({e.strerror or 'error'})."
 
 
-def _search_filesystem(query: str, only_dirs: bool = False, max_results: int = 5, max_depth: int = 4):
-    import os as _os
-    query_lower = query.lower()
-    roots = [_os.path.expanduser("~"), "C:\\", "D:\\"]
-    results = []
-    seen_roots = set()
-    for root in roots:
-        if not _os.path.isdir(root) or root in seen_roots:
-            continue
-        seen_roots.add(root)
-        base_depth = root.rstrip("\\/").count(_os.sep)
-        for dirpath, dirnames, filenames in _os.walk(root):
-            depth = dirpath.count(_os.sep) - base_depth
-            if depth >= max_depth:
-                dirnames[:] = []
-                continue
-            # skip noisy system dirs for speed
-            dirnames[:] = [d for d in dirnames if d.lower() not in
-                           ("windows", "$recycle.bin", "programdata", "node_modules", ".git")]
-            for d in dirnames:
-                if query_lower in d.lower():
-                    results.append(_os.path.join(dirpath, d))
-            if not only_dirs:
-                for f in filenames:
-                    if query_lower in f.lower():
-                        results.append(_os.path.join(dirpath, f))
-            if len(results) >= max_results:
-                return results
-    return results
+# Found in review (M9): these used to walk the whole disk and could freeze the assistant;
+# file_search uses the Windows Search index and a time-limited fallback walk.
+_NOT_FINISHED = " I stopped looking after a few seconds, so it may still be somewhere I didn't reach."
 
 
 def _find_folder_by_name(name: str):
-    matches = _search_filesystem(name, only_dirs=True, max_results=1)
-    return matches[0] if matches else None
+    matches, complete = file_search.search(name, only_dirs=True, max_results=1)
+    return (matches[0] if matches else None), complete
 
 
 def search_files(query: str) -> str:
-    matches = _search_filesystem(query, max_results=5)
+    matches, complete = file_search.search(query, max_results=5)
     if not matches:
-        return f"Couldn't find anything matching '{query}'."
+        return f"Couldn't find anything matching '{query}'." + ("" if complete else _NOT_FINISHED)
     print(f"[search_files] full matches for '{query}':")
     for m in matches:
         print(f"  {m}")
     if len(matches) == 1:
-        import os as _os
-        return f"Found it: {_os.path.basename(matches[0])}"
-    import os as _os
-    names = ", ".join(_os.path.basename(m) for m in matches[:3])
+        return f"Found it: {os.path.basename(matches[0])}"
+    names = ", ".join(os.path.basename(m) for m in matches[:3])
     extra = f" and {len(matches) - 3} more" if len(matches) > 3 else ""
     return f"Found {len(matches)} matches, including {names}{extra}. Full paths printed in the console."
 
@@ -288,13 +262,9 @@ def open_folder(name: str) -> str:
     if key in common:
         path = common[key]
     else:
-        # fall back to searching for a folder with this name
-        # across common drives (reuse search logic from search_files below)
-        # Note: this is a synchronous full walk which can be slow on large drives -
-        # a v2 could use Windows Search (via win32com) for instant results instead.
-        path = _find_folder_by_name(key)
+        path, complete = _find_folder_by_name(key)
         if not path:
-            return f"Couldn't find a folder named '{name}'."
+            return f"Couldn't find a folder named '{name}'." + ("" if complete else _NOT_FINISHED)
     if os.path.isdir(path):
         os.startfile(path)
         return f"Opening {name} folder."

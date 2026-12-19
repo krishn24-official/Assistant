@@ -1,5 +1,7 @@
 import os
 import base64
+import logging
+import threading
 from email.mime.text import MIMEText
 from google.auth.exceptions import RefreshError
 from google.auth.transport.requests import Request
@@ -12,7 +14,9 @@ DIR_PATH = os.path.dirname(os.path.abspath(__file__))
 TOKEN_PATH = os.path.join(DIR_PATH, "token.json")
 CREDENTIALS_PATH = os.path.join(DIR_PATH, "credentials.json")
 
-SIGN_IN_HINT = "Gmail is not connected. On the PC, run: python brain/gmail_client.py"
+log = logging.getLogger("brain.gmail")
+
+SIGN_IN_HINT ="Gmail is not connected. On the PC, run: python brain/gmail_client.py"
 
 
 class GmailNotConnected(Exception):
@@ -64,26 +68,57 @@ def get_gmail_service(interactive: bool = False):
     _save(creds)
     return build("gmail", "v1", credentials=creds)
 
+# Sender, subject and preview of messages already fetched, by message id. They never
+# change, so a repeat check (the client polls every minute) only needs the one list
+# call; only new messages are fetched. Found in review (M8): every check used to make
+# 1 + 15 calls, one after another.
+_summary_cache = {}
+_cache_lock = threading.Lock()
+
+
+def _summary(msg_id: str, msg_data: dict) -> dict:
+    headers = msg_data.get("payload", {}).get("headers", [])
+    return {
+        "id": msg_id,
+        "from": next((h["value"] for h in headers if h["name"].lower() == "from"), "Unknown"),
+        "subject": next((h["value"] for h in headers if h["name"].lower() == "subject"), "No Subject"),
+        "snippet": msg_data.get("snippet", ""),
+    }
+
+
 def list_unread(max_results=15):
+    """Unread mail in the primary inbox, newest first: one list call, plus one batch
+    request for any messages not seen before."""
     service = get_gmail_service()
-    results = service.users().messages().list(userId="me", labelIds=["INBOX", "UNREAD"], q="category:primary", maxResults=max_results).execute()
-    messages = results.get("messages", [])
-    
-    emails = []
-    for msg in messages:
-        msg_data = service.users().messages().get(userId="me", id=msg["id"], format="metadata", metadataHeaders=["From", "Subject"]).execute()
-        
-        headers = msg_data.get("payload", {}).get("headers", [])
-        from_hdr = next((h["value"] for h in headers if h["name"] == "From"), "Unknown")
-        subject_hdr = next((h["value"] for h in headers if h["name"] == "Subject"), "No Subject")
-        
-        emails.append({
-            "id": msg["id"],
-            "from": from_hdr,
-            "subject": subject_hdr,
-            "snippet": msg_data.get("snippet", "")
-        })
-    return emails
+    results = service.users().messages().list(userId="me", labelIds=["INBOX", "UNREAD"], q="category:primary",
+                                              maxResults=max_results).execute()
+    ids = [m["id"] for m in results.get("messages", [])]
+
+    with _cache_lock:
+        known = {i: _summary_cache[i] for i in ids if i in _summary_cache}
+    missing = [i for i in ids if i not in known]
+
+    if missing:
+        fetched = {}
+
+        def collect(request_id, response, exception):
+            if exception is not None:
+                # Leave it out this time; it isn't cached, so the next check tries again.
+                log.warning("Couldn't read unread message %s: %s", request_id, type(exception).__name__)
+                return
+            fetched[request_id] = _summary(request_id, response)
+
+        batch = service.new_batch_http_request(callback=collect)
+        for mid in missing:                  # at most max_results (15): well under the 100 limit
+            batch.add(service.users().messages().get(
+                userId="me", id=mid, format="metadata", metadataHeaders=["From", "Subject"]), request_id=mid)
+        batch.execute()
+        known.update(fetched)
+
+    with _cache_lock:
+        _summary_cache.clear()               # keep only what is unread now: the cache stays small
+        _summary_cache.update(known)
+    return [known[i] for i in ids if i in known]
 
 def send_email(to: str, subject: str, body: str):
     service = get_gmail_service()
