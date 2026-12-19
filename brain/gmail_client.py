@@ -76,13 +76,23 @@ _summary_cache = {}
 _cache_lock = threading.Lock()
 
 
+# Headers read for unread mail: enough to announce it, and to reply in the same thread.
+_UNREAD_HEADERS = ["From", "Subject", "Message-ID", "References", "Reply-To"]
+
+
 def _summary(msg_id: str, msg_data: dict) -> dict:
-    headers = msg_data.get("payload", {}).get("headers", [])
+    headers = {h["name"].lower(): h["value"] for h in msg_data.get("payload", {}).get("headers", [])}
     return {
         "id": msg_id,
-        "from": next((h["value"] for h in headers if h["name"].lower() == "from"), "Unknown"),
-        "subject": next((h["value"] for h in headers if h["name"].lower() == "subject"), "No Subject"),
+        "from": headers.get("from", "Unknown"),
+        "subject": headers.get("subject", "No Subject"),
         "snippet": msg_data.get("snippet", ""),
+        # For replies (found in review: replies started a new conversation, and went to
+        # From even when the sender asked for answers at Reply-To, e.g. mailing lists).
+        "thread_id": msg_data.get("threadId", ""),
+        "message_id": headers.get("message-id", ""),
+        "references": headers.get("references", ""),
+        "reply_to": headers.get("reply-to", ""),
     }
 
 
@@ -111,7 +121,7 @@ def list_unread(max_results=15):
         batch = service.new_batch_http_request(callback=collect)
         for mid in missing:                  # at most max_results (15): well under the 100 limit
             batch.add(service.users().messages().get(
-                userId="me", id=mid, format="metadata", metadataHeaders=["From", "Subject"]), request_id=mid)
+                userId="me", id=mid, format="metadata", metadataHeaders=_UNREAD_HEADERS), request_id=mid)
         batch.execute()
         known.update(fetched)
 
@@ -120,16 +130,29 @@ def list_unread(max_results=15):
         _summary_cache.update(known)
     return [known[i] for i in ids if i in known]
 
-def send_email(to: str, subject: str, body: str):
+def _one_line(value: str) -> str:
+    """Header values come from the AI or from other people's mail: a line break in one
+    could add headers of its own (e.g. a hidden Bcc), so fold everything onto one line."""
+    return " ".join((value or "").split())
+
+
+def send_email(to: str, subject: str, body: str, thread_id: str = "", in_reply_to: str = "",
+               references: str = ""):
+    """Send a plain-text email. For a reply, pass the original's thread id, Message-ID and
+    References, so Gmail (and the recipient's mail app) show it in the same conversation."""
     service = get_gmail_service()
-    
+
     message = MIMEText(body)
-    message["to"] = to
-    message["subject"] = subject
-    
-    encoded = base64.urlsafe_b64encode(message.as_bytes()).decode()
-    create_message = {"raw": encoded}
-    
+    message["to"] = _one_line(to)
+    message["subject"] = _one_line(subject)
+    in_reply_to = _one_line(in_reply_to)
+    if in_reply_to:
+        message["In-Reply-To"] = in_reply_to
+        message["References"] = " ".join(x for x in (_one_line(references), in_reply_to) if x)
+
+    create_message = {"raw": base64.urlsafe_b64encode(message.as_bytes()).decode()}
+    if thread_id:
+        create_message["threadId"] = thread_id
     service.users().messages().send(userId="me", body=create_message).execute()
 
 def get_profile_email() -> str:

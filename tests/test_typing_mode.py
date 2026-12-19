@@ -24,7 +24,8 @@ def test_typing_mode_handles_the_email_card(listener, brain):
     listener._panel = FakePanel()
     brain.intent = {"action": "send_email", "params": {"to": "a@b.com", "body": "hi"}}
     listener.typing_loop(read=_feed(["email a@b.com saying hi", "send it", "quit"]))
-    assert brain.sent == [{"to": "a@b.com", "subject": "Hi", "body": "hi"}]
+    assert [{k: m[k] for k in ("to", "subject", "body")} for m in brain.sent] == \
+        [{"to": "a@b.com", "subject": "Hi", "body": "hi"}]
 
 
 def test_typing_mode_survives_errors_and_ctrl_c(listener, brain):

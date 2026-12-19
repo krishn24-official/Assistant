@@ -82,4 +82,5 @@ def test_client_speaks_friendly_message_when_gmail_not_connected():
     with mock.patch.object(executor.requests, "get", return_value=resp):
         assert executor.check_mail() == executor.GMAIL_NOT_CONNECTED_SPEECH
     with mock.patch.object(executor.requests, "post", return_value=resp):
-        assert executor._send_email_confirmed("a@b.com", "s", "b").startswith("Not sent.")
+        sent, said = executor._send_email_confirmed("a@b.com", "s", "b")
+        assert not sent and said.startswith("Not sent.")

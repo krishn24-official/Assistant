@@ -39,7 +39,6 @@ LEAKY = ('all providers failed: [\'groq 429: {"error":{"message":"Rate limit rea
     ("post", "/intent", {"text": "x"}, "parse_intent"),
     ("post", "/answer", {"question": "x"}, "generate_text"),
     ("post", "/draft-message", {"contact": "c", "intent": "i"}, "generate_text"),
-    ("post", "/revise-email", {"to": "a@b.com", "subject": "s", "body": "b", "instruction": "i"}, "generate_text"),
 ])
 def test_ai_failure_does_not_leak_provider_details(client, method, path, body, patch_target):
     with mock.patch.object(main, patch_target, side_effect=llm_providers.ProviderError(LEAKY)), \

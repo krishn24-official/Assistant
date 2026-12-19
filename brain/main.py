@@ -6,6 +6,8 @@ Run: uvicorn main:app --reload --port 8008
 """
 import hmac
 import logging
+import threading
+import time
 from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Request
@@ -112,17 +114,16 @@ class SendEmailRequest(BaseModel):
     to: str
     subject: str
     body: str
+    # Same key = same email: a retry after a timeout must not send it twice.
+    send_id: Optional[str] = None
+    # Replies: keep them in the original conversation.
+    thread_id: str = ""
+    in_reply_to: str = ""
+    references: str = ""
 
 class GenerateReplyRequest(BaseModel):
     original_subject: str
     original_snippet: str
-    instruction: str
-
-
-class ReviseEmailRequest(BaseModel):
-    to: str
-    subject: str
-    body: str
     instruction: str
 
 
@@ -210,15 +211,64 @@ def get_unread_emails():
         raise _gmail_failed(e)
 
 
+# Sends by send_id, so a repeated request never sends the same email twice. Found in
+# review: if Gmail sent the email but answered after the client gave up waiting, the user
+# was told it failed and could send it again. Kept in memory: a restarted brain forgets.
+_SEND_MEMORY_S = 3600
+_SEND_WAIT_S = 60
+_sends = {}                       # send_id -> {"done": Event, "ok": bool | None, "at": time}
+_sends_lock = threading.Lock()
+
+
+def _claim_send(send_id: str):
+    """(entry, True) if this request should send; (entry, False) if another request
+    with the same id is sending or has sent it."""
+    now = time.time()
+    with _sends_lock:
+        for key in [k for k, v in _sends.items() if now - v["at"] > _SEND_MEMORY_S]:
+            del _sends[key]
+        entry = _sends.get(send_id)
+        if entry is None:
+            entry = _sends[send_id] = {"done": threading.Event(), "ok": None, "at": now}
+            return entry, True
+        return entry, False
+
+
+def _finish_send(send_id: str, entry, ok: bool):
+    entry["ok"] = ok
+    if not ok:
+        with _sends_lock:
+            _sends.pop(send_id, None)   # not sent: a retry may send it
+    entry["done"].set()
+
+
 @app.post("/gmail/send")
 def send_email(req: SendEmailRequest):
+    entry = None
+    if req.send_id:
+        entry, mine = _claim_send(req.send_id)
+        if not mine:
+            entry["done"].wait(_SEND_WAIT_S)       # the first attempt may still be talking to Gmail
+            if entry["ok"]:
+                log.info("Email %s was already sent; not sending it again", req.send_id)
+                return {"ok": True, "already_sent": True}
+            raise HTTPException(status_code=409 if entry["ok"] is None else 500,
+                                detail="The first attempt to send this email hasn't finished."
+                                if entry["ok"] is None else GMAIL_FAILED)
     try:
-        gmail_client.send_email(req.to, req.subject, req.body)
-        return {"ok": True}
+        gmail_client.send_email(req.to, req.subject, req.body, thread_id=req.thread_id,
+                                in_reply_to=req.in_reply_to, references=req.references)
     except gmail_client.GmailNotConnected as e:
+        if entry:
+            _finish_send(req.send_id, entry, False)
         raise _gmail_not_connected(e)
     except Exception as e:
+        if entry:
+            _finish_send(req.send_id, entry, False)
         raise _gmail_failed(e)
+    if entry:
+        _finish_send(req.send_id, entry, True)
+    return {"ok": True}
 
 
 @app.post("/gmail/mark-read")
@@ -243,42 +293,7 @@ def generate_reply(req: GenerateReplyRequest):
     )
     prompt = f"Subject: {req.original_subject}\nSnippet: {req.original_snippet}\nInstruction: {req.instruction}"
     try:
-        from llm_providers import generate_text, ProviderError
         draft = generate_text(system_prompt, prompt).strip()
         return {"body": draft}
-    except ProviderError as e:
-        from fastapi import HTTPException
-        raise _ai_unavailable(e)
-
-
-@app.post("/revise-email")
-def revise_email(req: ReviseEmailRequest):
-    system_prompt = (
-        "You are revising a draft email based on the user's instruction. Return ONLY "
-        "the revised email in this exact format:\n"
-        "TO: <email address>\n"
-        "SUBJECT: <subject>\n"
-        "BODY: <body>\n"
-        "Keep it concise. If the instruction only concerns one field, keep the "
-        "other fields UNCHANGED exactly as given - do not invent a new recipient, "
-        "subject, or body unless the instruction asks for that specific field."
-    )
-    prompt = f"Original To: {req.to}\nOriginal Subject: {req.subject}\nOriginal Body: {req.body}\nInstruction: {req.instruction}"
-    try:
-        revised_text = generate_text(system_prompt, prompt).strip()
-        import re
-        match = re.search(
-            r"TO:\s*(.*?)\nSUBJECT:\s*(.*?)\nBODY:\s*(.*)",
-            revised_text,
-            re.DOTALL
-        )
-        if match:
-            to_address = match.group(1).strip() or req.to
-            subject = match.group(2).strip() or req.subject
-            body = match.group(3).strip() or req.body
-        else:
-            to_address, subject, body = req.to, req.subject, req.body
-            
-        return {"to": to_address, "subject": subject, "body": body}
     except ProviderError as e:
         raise _ai_unavailable(e)

@@ -66,7 +66,9 @@ def test_spoken_address_fixes_draft_without_llm(listener, panel):
     with mock.patch.object(executor.requests, "post") as post:
         say(listener, "send it")
     (call,) = [c for c in post.call_args_list if "/gmail/send" in c.args[0]]
-    assert call.kwargs["json"] == {"to": "johndoe42@gmail.com", "subject": "Hi", "body": "Hello from Jarvis."}
+    sent = call.kwargs["json"]
+    assert {k: sent[k] for k in ("to", "subject", "body")} == \
+        {"to": "johndoe42@gmail.com", "subject": "Hi", "body": "Hello from Jarvis."}
 
 
 def test_typed_fix_of_bad_address_then_send(listener, panel):

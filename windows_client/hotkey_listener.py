@@ -6,12 +6,14 @@ Push-to-talk loop:
 Push-to-talk is far more reliable than always-on wake-word detection for
 a v1 - add Porcupine wake-word support later once this works end to end.
 """
+import hashlib
 import io
 import os
 import wave
 import time
 import threading
 import traceback
+import uuid
 import pythoncom
 import collections
 
@@ -314,7 +316,7 @@ def _panel_decision(draft_id, send: bool):
         _finish_email_draft(send, draft_id)
 
 
-def _show_email_panel(result) -> bool:
+def _show_email_panel(result, notice: str = None) -> bool:
     panel = _get_panel()
     if not panel:
         return False
@@ -333,6 +335,7 @@ def _show_email_panel(result) -> bool:
         remaining=lambda: None,
         on_timeout=lambda: None,
         total_seconds=SEND_EMAIL_TIMEOUT,
+        notice=notice,
     )
 
 
@@ -363,24 +366,43 @@ def _finish_email_draft(send: bool, draft_id=None) -> bool:
         bad_address = send and not looks_like_valid_email(p["to"])
         if bad_address:
             p["timestamp"] = time.time()    # keep the draft so it can be fixed
-        else:
+        elif not send:
             _email_draft = None
+        # Sending: the draft stays until Gmail confirms, so a failed send can be retried.
 
     if bad_address:
         _say("The address in the draft doesn't look right. Fix it on screen, or tell me the correct address.")
         return True
 
-    if send:
-        result = executor._send_email_confirmed(p["to"], p["subject"], p["body"])
-        ok = result.startswith("Email sent")
-        _close_panel("Sent ✓" if ok else result, ok=ok, delay_ms=2000 if ok else 5000)
-    else:
-        result = "Okay, I won't send it."
+    if not send:
         _close_panel("Cancelled - nothing was sent.")
-    _say(result)
+        _say("Okay, I won't send it.")
+    else:
+        ok, result = executor._send_email_confirmed(p["to"], p["subject"], p["body"],
+                                                    send_id=_send_id(p), reply=p.get("reply"))
+        if not ok:
+            # Keep the draft (found in review: it was dropped, so a retry meant dictating it
+            # again). Saying "send" again is safe: the same email has the same send_id.
+            p["timestamp"] = time.time()
+            if p.get("on_panel"):
+                _show_email_panel(p, notice=result)
+            _say(result)
+            return True
+        with _pending_lock:
+            if _email_draft is p:
+                _email_draft = None
+        _close_panel("Sent ✓")
+        _say(result)
     if p.get("walkthrough_index") is not None:
         _announce_next_email(p["walkthrough_index"])
     return True
+
+
+def _send_id(draft) -> str:
+    """Same draft + same text = same id, so the brain sends it at most once. An edit
+    changes the id: the user wants the new text sent, not the old one confirmed."""
+    key = "\n".join([draft["nonce"], draft["to"], draft["subject"], draft["body"]])
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:32]
 
 
 def _address_retry_as_draft(result):
@@ -393,8 +415,9 @@ def _address_retry_as_draft(result):
         "message": result["message"], "recipient_note": result.get("recipient_note"),
         "revised": result.get("revised", False), "changed": result.get("changed", set()),
     }
-    if pending.get("walkthrough_index") is not None:
-        draft["walkthrough_index"] = pending["walkthrough_index"]
+    for key in ("walkthrough_index", "reply"):
+        if pending.get(key) is not None:
+            draft[key] = pending[key]
     return draft
 
 
@@ -403,6 +426,7 @@ def _set_email_draft(result):
     global _email_draft
     result["timestamp"] = time.time()
     result["draft_id"] = next(_draft_ids)
+    result["nonce"] = uuid.uuid4().hex          # see _send_id
     with _pending_lock:
         _email_draft = result
     result["on_panel"] = _show_email_panel(result)
@@ -502,12 +526,14 @@ def _apply_draft_edit(old, params: dict) -> None:
         result = {
             "needs_clarification": True, "action": "email_address_retry", "to": to, "recipient_note": note,
             "message": f"That address doesn't look right: {to}. Can you say the email address again, clearly?",
-            "pending": {"subject": subject, "body": body, "walkthrough_index": old.get("walkthrough_index")},
+            "pending": {"subject": subject, "body": body, "walkthrough_index": old.get("walkthrough_index"),
+                        "reply": old.get("reply")},
         }
         with _pending_lock:
             _email_draft = None
-    if old.get("walkthrough_index") is not None:
-        result["walkthrough_index"] = old["walkthrough_index"]
+    for key in ("walkthrough_index", "reply"):
+        if old.get(key) is not None:
+            result[key] = old[key]
     result["revised"] = True
     result["changed"] = changed
     _handle_result(result)                   # replaces the draft and refreshes the panel
@@ -619,7 +645,8 @@ def handle_text(text: str):
                 result = executor._draft_message_core(params.get("contact") or clar.get("contact"),
                                                       params.get("intent") or text)
             except Exception as e:
-                result = f"Sorry, I couldn't draft that message: {e}"
+                executor._log_failure("draft that message", e)
+                result = "Sorry, I couldn't draft that message. Please try again."
             _handle_result(result)
         else:
             log.debug("reply to the question was a separate command")

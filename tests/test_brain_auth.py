@@ -20,7 +20,6 @@ ROUTES = [
     ("post", "/remember", {"contact": "c", "text": "t"}),
     ("get", "/style/mom", None),
     ("post", "/generate-reply", {"original_subject": "s", "original_snippet": "x", "instruction": "i"}),
-    ("post", "/revise-email", {"to": "a@b.com", "subject": "s", "body": "b", "instruction": "i"}),
 ]
 
 

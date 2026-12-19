@@ -43,7 +43,7 @@ class FakeGmail:
         # A get request is only ever added to a batch; a plain tuple has no .execute(),
         # so fetching messages one by one would fail the test.
         msgs.get.side_effect = lambda userId, id, format, metadataHeaders: (
-            ("get", id) if format == "metadata" and metadataHeaders == ["From", "Subject"]
+            ("get", id) if format == "metadata" and metadataHeaders == gmail_client._UNREAD_HEADERS
             else pytest.fail("must read headers only"))
         self.svc.new_batch_http_request.side_effect = self._batch
 
@@ -69,7 +69,8 @@ def test_first_check_fetches_everything_in_one_batch_in_inbox_order():
     fake = FakeGmail(["m1", "m2", "m3"])
     emails = _list(fake)
     assert [e["id"] for e in emails] == ["m1", "m2", "m3"]           # newest first, as Gmail listed them
-    assert emails[0] == {"id": "m1", "from": "Priya <priya@x.com>", "subject": "Lunch?", "snippet": "Are you free"}
+    assert emails[0] == {"id": "m1", "from": "Priya <priya@x.com>", "subject": "Lunch?", "snippet": "Are you free",
+                         "thread_id": "", "message_id": "", "references": "", "reply_to": ""}
     assert len(fake.batches) == 1 and fake.batches[0].ids == ["m1", "m2", "m3"]
 
 

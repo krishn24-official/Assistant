@@ -69,14 +69,16 @@ class ConfirmPanel:
                    on_cancel: Callable[[], None],
                    remaining: Callable[[], Optional[float]],
                    on_timeout: Callable[[], None],
-                   total_seconds: float = 30.0) -> bool:
-        """Show (or refresh) the card for a draft. Returns False if no display."""
+                   total_seconds: float = 30.0,
+                   notice: Optional[str] = None) -> bool:
+        """Show (or refresh) the card for a draft. Returns False if no display.
+        `notice` replaces the hint with a red message, e.g. why the last send failed."""
         if not self._ok:
             return False
         self._q.put(("show", dict(draft_id=draft_id, to=to, subject=subject, body=body,
                                   changed=set(changed), on_edit=on_edit, on_send=on_send,
                                   on_cancel=on_cancel, remaining=remaining,
-                                  on_timeout=on_timeout, total=total_seconds)))
+                                  on_timeout=on_timeout, total=total_seconds, notice=notice)))
         return True
 
     def close(self, status: str, ok: bool = True, delay_ms: int = 2000) -> None:
@@ -221,7 +223,10 @@ class ConfirmPanel:
         for w in (self.to, self.subject, self.body):
             w.configure(state="normal")
         self.cancel_btn.configure(state="normal")
-        self.hint.configure(text='Say "send", or tell me what to change. You can also type here.', fg=C["muted"])
+        if d.get("notice"):
+            self.hint.configure(text=d["notice"], fg=C["error"])
+        else:
+            self.hint.configure(text='Say "send", or tell me what to change. You can also type here.', fg=C["muted"])
         self._validate()
 
         for field in d["changed"]:

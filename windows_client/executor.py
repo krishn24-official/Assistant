@@ -12,6 +12,7 @@ import subprocess
 import traceback
 import webbrowser
 
+from email.utils import parseaddr
 from pathlib import Path
 from dotenv import load_dotenv
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
@@ -333,7 +334,8 @@ def check_mail() -> dict | str:
             "total": len(emails)
         }
     except Exception as e:
-        return f"Failed to check mail: {e}"
+        _log_failure("check mail", e)
+        return "Sorry, I couldn't check your mail. Please try again in a moment."
 
 
 _SUBJECT_WORDS = 6
@@ -400,61 +402,41 @@ def send_email_action(to: str, subject: str = "", body: str = "", **_ignored) ->
     }
 
 
-def _send_email_confirmed(to: str, subject: str, body: str) -> str:
+SEND_TIMEOUT = 45          # seconds; Gmail can be slow, and a retry is safe anyway (send_id)
+SEND_UNSURE = ("I'm not sure the email went out, Gmail is taking too long to answer. "
+               "Say send to try again. It won't be sent twice.")
+SEND_FAILED = "The email wasn't sent, something went wrong. Say send to try again."
+
+
+def _log_failure(what: str, e: Exception) -> None:
+    """Details for the console; the user hears one short sentence instead (found in
+    review: errors like 'HTTPConnectionPool(host=localhost, port=8008)...' were read out)."""
+    print(f"[error] couldn't {what}: {type(e).__name__}: {e}")
+
+
+def _send_email_confirmed(to: str, subject: str, body: str, send_id: str = None, reply: dict = None):
+    """Send through the brain. Returns (sent, what_to_say).
+    `send_id` identifies this exact email: the brain never sends the same id twice, so
+    after a timeout or error the user can safely say "send" again."""
+    payload = {"to": to, "subject": subject, "body": body, "send_id": send_id}
+    for key in ("thread_id", "in_reply_to", "references"):
+        payload[key] = (reply or {}).get(key) or ""
     try:
-        resp = requests.post(f"{BRAIN_URL}/gmail/send", json={"to": to, "subject": subject, "body": body},
-                             headers=BRAIN_HEADERS, timeout=20)
+        resp = requests.post(f"{BRAIN_URL}/gmail/send", json=payload, headers=BRAIN_HEADERS,
+                             timeout=SEND_TIMEOUT)
         if resp.status_code == 503:
-            return "Not sent. " + GMAIL_NOT_CONNECTED_SPEECH
+            return False, "Not sent. " + GMAIL_NOT_CONNECTED_SPEECH
+        if resp.status_code == 409:             # an earlier attempt is still running
+            return False, SEND_UNSURE
         resp.raise_for_status()
-        return f"Email sent to {to}."
-    except Exception as e:
-        return f"Failed to send email: {e}"
+    except requests.Timeout as e:
+        _log_failure("send email", e)
+        return False, SEND_UNSURE
+    except requests.RequestException as e:
+        _log_failure("send email", e)
+        return False, SEND_FAILED
+    return True, f"Email sent to {to}."
 
-
-def revise_email(to: str, subject: str, body: str, instruction: str, walkthrough_index: int = None) -> dict:
-    import json
-    try:
-        resp = requests.post(
-            f"{BRAIN_URL}/revise-email",
-            json={"to": to, "subject": subject, "body": body, "instruction": instruction},
-            headers=BRAIN_HEADERS,
-            timeout=20
-        )
-        resp.raise_for_status()
-        
-        data = resp.json()
-        new_to = data.get("to", to)
-        new_subject = data.get("subject", subject)
-        new_body = data.get("body", body)
-        recipient_note = None
-        if new_to != to:
-            new_to, recipient_note = resolve_recipient(new_to)   # "send it to Priya instead"
-
-        if not looks_like_valid_email(new_to):
-            return {
-                "needs_clarification": True,
-                "action": "email_address_retry",
-                "message": f"That address doesn't look right: {new_to}. Can you say the email address again, clearly?",
-                "to": new_to,
-                "recipient_note": recipient_note,
-                "pending": {"subject": new_subject, "body": new_body, "walkthrough_index": walkthrough_index}
-            }
-
-        result = {
-            "needs_confirmation": True,
-            "kind": "send_email",
-            "message": f"Revised. Sending to {new_to}, subject: {new_subject}. Body: {new_body}. Say yes to send or no to cancel.",
-            "to": new_to,
-            "recipient_note": recipient_note,
-            "subject": new_subject,
-            "body": new_body
-        }
-        if walkthrough_index is not None:
-            result["walkthrough_index"] = walkthrough_index
-        return result
-    except Exception as e:
-        return f"Couldn't revise draft: {e}"
 
 def _announce_email(index: int) -> dict:
     email = _last_unread_emails[index]
@@ -475,13 +457,27 @@ def _announce_email(index: int) -> dict:
         "index": index
     }
 
+def reply_address(email: dict) -> str:
+    """Where a reply goes: Reply-To if the sender set one (mailing lists, shops,
+    "reply to my other address"), otherwise From."""
+    for header in (email.get("reply_to"), email.get("from")):
+        addr = parseaddr(header or "")[1]
+        if looks_like_valid_email(addr):
+            return addr
+    return parseaddr(email.get("from") or "")[1] or email.get("from", "")
+
+
+def reply_thread(email: dict) -> dict:
+    """What Gmail needs to show the reply in the same conversation."""
+    return {"thread_id": email.get("thread_id", ""), "in_reply_to": email.get("message_id", ""),
+            "references": email.get("references", "")}
+
+
 def _reply_to_current(index: int, instruction: str) -> dict:
     email = _last_unread_emails[index]
     sender_name = email["from"].split("<")[0].strip()
-    
-    addr_match = re.search(r"<(.+?)>", email["from"])
-    to_addr = addr_match.group(1) if addr_match else email["from"]
-    
+    to_addr = reply_address(email)
+
     try:
         resp = requests.post(f"{BRAIN_URL}/generate-reply", json={
             "original_subject": email["subject"],
@@ -491,7 +487,8 @@ def _reply_to_current(index: int, instruction: str) -> dict:
         resp.raise_for_status()
         body = resp.json()["body"]
     except Exception as e:
-        return f"Failed to generate reply: {e}"
+        _log_failure("write a reply", e)
+        return "Sorry, I couldn't write a reply just now. Please try again."
         
     subject = f"Re: {email['subject']}"
     if subject.lower().startswith("re: re:"):
@@ -504,7 +501,8 @@ def _reply_to_current(index: int, instruction: str) -> dict:
         "to": to_addr,
         "subject": subject,
         "body": body,
-        "walkthrough_index": index
+        "walkthrough_index": index,
+        "reply": reply_thread(email),
     }
 
 MAIL_WALKTHROUGH = {
@@ -578,7 +576,7 @@ def _retry_email_address(text: str, pending: dict) -> dict:
             "to": cleaned,
             "pending": pending
         }
-    return {
+    result = {
         "needs_confirmation": True,
         "kind": "send_email",
         "message": f"Ready to send to {cleaned}, subject: {pending['subject']}. It says: {_spoken_preview(pending['body'])} Say yes to send or no to cancel.",
@@ -586,6 +584,10 @@ def _retry_email_address(text: str, pending: dict) -> dict:
         "subject": pending['subject'],
         "body": pending['body']
     }
+    for key in ("walkthrough_index", "reply"):
+        if pending.get(key) is not None:
+            result[key] = pending[key]
+    return result
 
 RESOLVE_CLARIFICATION = {
     "draft_message": lambda contact, text: _draft_message_core(contact, text),
